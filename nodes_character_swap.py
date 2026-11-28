@@ -48,6 +48,7 @@ from .nodes_asset_manager import (
     SEAM_DEFAULT_WINDOW,
     SEAM_WINDOW_CHOICES,
     VIDEO_FPS,
+    _clean_cache,
     _cond_from_parts,
     _decode_av,
     _empty_av_latent,
@@ -1228,7 +1229,7 @@ class _Heartbeat:
     只在**没有 tqdm 在跑**的阶段使用（文本编码 / VAE 参考编码），不会打乱进度条。
     """
 
-    def __init__(self, label_fn, interval=20.0):
+    def __init__(self, label_fn, interval=30.0):
         self._fn = label_fn
         self._interval = max(5.0, float(interval))
         self._stop = None
@@ -1608,6 +1609,19 @@ def _free_before_sampling(tag=None):
               f"（共 {after[1]:.1f} GB，给 UNET 留出 {after[1] - after[0]:.1f} GB）", flush=True)
     elif after:
         print(f"[JZL-{tag}] 采样前已用 {after[0]:.1f}/{after[1]:.1f} GB", flush=True)
+
+
+def _vram_txt():
+    """当前显存「已分配 / 已预留」，只读查询，用于观察逐段编码是否有累积。"""
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return "n/a"
+        g = float(1024 ** 3)
+        return (f"{torch.cuda.memory_allocated() / g:.2f}"
+                f"/{torch.cuda.memory_reserved() / g:.2f} GB")
+    except Exception:
+        return "n/a"
 
 
 def _log_peak(tag=None, label="采样峰值"):
@@ -2082,19 +2096,27 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
         _txt_times = []
         for cw, ch in canvases:
             got = []
-            for _i, j in enumerate(jobs[(cw, ch)], 1):
+            _jobs_here = jobs[(cw, ch)]
+            for _i in range(len(_jobs_here)):
+                j = _jobs_here[_i]
                 _nvis = sum(int(it["data"].shape[0]) for it in j["ref_items"] if it.get("type") == "video")
                 _t_one = time.time()
                 with _Heartbeat(lambda: f"仍在编码提示词 第 {_done_txt + 1}/{_n_txt_total} 段"
                                         f"（{cw}x{ch}｜视觉 {_nvis} 帧）"):
                     got.append(_cond_from_parts(j["clip"], j["prompt"], j["ref_items"], j["ref_blocks"]))
                 _dt = time.time() - _t_one
+                # 这一段用完了：视觉帧原图 / VAE latent / prompt 都不再被读（cond 内部已持有编码结果），
+                # 立刻置空让引用计数归零 —— 否则要等整轮结束才释放，5 个窗口的中间产物会一路累积。
+                _jobs_here[_i] = None
+                del j
+                _clean_cache()
                 _txt_times.append(_dt)
                 _done_txt += 1
                 _eta = (sum(_txt_times) / len(_txt_times)) * (_n_txt_total - _done_txt)
                 print(f"[JZL-{TAG}]   第 {_done_txt}/{_n_txt_total} 段编码完成"
                       f"（{cw}x{ch}｜视觉 {_nvis} 帧）｜耗时 {_fmt_secs(_dt)}"
                       f"｜累计 {_fmt_secs(time.time() - _t_all)}"
+                      f"｜显存 {_vram_txt()}"
                       + (f"｜预计剩余 {_fmt_secs(_eta)}" if _done_txt < _n_txt_total else ""),
                       flush=True)
             conds[(cw, ch)] = got

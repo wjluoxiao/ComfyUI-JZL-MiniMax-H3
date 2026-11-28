@@ -142,6 +142,33 @@ class AudioIsolationTest(unittest.TestCase):
         self.assertFalse(use_model)
         self.assertIs(cut["waveform"], wf)
 
+    def test_heartbeat_interval_is_30s(self):
+        """等待日志 30 秒一次（20 秒太密，长编码时刷屏）。"""
+        import inspect
+        sig = inspect.signature(self.mod._Heartbeat.__init__)
+        self.assertEqual(float(sig.parameters["interval"].default), 30.0)
+
+    def test_text_encode_releases_each_job(self):
+        """A 方案：每段文本编码完成后立刻释放该段的中间产物 + 段间轻量清理，
+        不能等整轮循环结束再一起释放（否则 5 个窗口的视觉帧/latent 会一路累积）。"""
+        src = self.src
+        self.assertIn("_jobs_here[_i] = None", src)
+        self.assertIn("_clean_cache()", src)
+        self.assertIn("_vram_txt()", src)
+        # 释放必须发生在 cond 已 append 之后
+        i_app = src.index("got.append(_cond_from_parts(")
+        i_rel = src.index("_jobs_here[_i] = None", i_app)
+        self.assertGreater(i_rel, i_app)
+
+    def test_vram_txt_is_read_only(self):
+        """诊断用的显存读数只查询，不许申请/释放。"""
+        import inspect
+        src = inspect.getsource(self.mod._vram_txt)
+        self.assertIn("memory_allocated", src)
+        self.assertIn("memory_reserved", src)
+        for forbidden in ("empty_cache", "torch.zeros", "torch.empty", "del "):
+            self.assertNotIn(forbidden, src, forbidden)
+
     def test_audio_input_types(self):
         import torch
         wf = torch.zeros(1, 2, 4800)
