@@ -781,7 +781,7 @@ export function renderSwapPromptPanel(c, s, d, node) {
             + "已原样保留不改动（不会悄悄换成别的）。\n"
             + "要用本地 LLM 请重新选一个本机存在的模型；不换则本次按「界面输入」原文走（不会报错）。"));
     }
-    localBox.append(field("max_length", numberControl(llm.max_length ?? 2048, { min: 1, max: 32768, step: 1 },
+    localBox.append(field("max_length", numberControl(llm.max_length ?? 10240, { min: 1, max: 32768, step: 1 },
         (v) => { llm.max_length = Math.round(v); })));
     localBox.append(field("temperature", numberControl(llm.temperature ?? 0.7, { min: 0.01, max: 2, step: 0.01 },
         (v) => { llm.temperature = v; })));

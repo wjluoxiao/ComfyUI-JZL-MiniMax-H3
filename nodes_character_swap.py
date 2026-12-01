@@ -465,7 +465,7 @@ def _swap_llm_call(prompt_cfg, system_prompt, user_msg, tag=None):
                 out = TextGenerateV2.execute(
                     clip=clip_obj,
                     prompt=user_msg,
-                    max_length=int(llm.get("max_length") or 2048),
+                    max_length=int(llm.get("max_length") or 10240),
                     sampling_mode={
                         "sampling_mode": "on",
                         "temperature": float(llm.get("temperature") or 0.7),
@@ -1344,7 +1344,7 @@ _SWAP_DEFAULTS = {
         # 若这里默认在线API，就会出现「界面选的是 CLIP，跑起来却请求 API 报 401」
         "llm_backend": "本地模型 [local]",   # 本地模型 [local] | 在线API [api]
         # 本地文本生成 = 官方「Load CLIP」+「Generate Text」（CLIP 文本编码器，不是 gguf）
-        "llm": {"clip_name": "", "clip_type": "qwen_image", "max_length": 2048,
+        "llm": {"clip_name": "", "clip_type": "qwen_image", "max_length": 10240,
                 "temperature": 0.7, "top_k": 64, "top_p": 0.95, "min_p": 0.05,
                 "repetition_penalty": 1.05, "presence_penalty": 0.0, "seed": 0,
                 "thinking": False, "use_default_template": True},
@@ -1534,7 +1534,7 @@ def _parse_swap_settings(raw):
         "llm": {
             "clip_name": str(llm.get("clip_name") or ""),
             "clip_type": str(llm.get("clip_type") or "qwen_image"),
-            "max_length": int(_cfg_num(llm, "max_length", 2048, 1, 32768)),
+            "max_length": int(_cfg_num(llm, "max_length", 10240, 1, 32768)),
             "temperature": _cfg_num(llm, "temperature", 0.7, 0.01, 2.0),
             "top_k": int(_cfg_num(llm, "top_k", 64, 0, 1000)),
             "top_p": _cfg_num(llm, "top_p", 0.95, 0.0, 1.0),

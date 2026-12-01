@@ -3111,7 +3111,7 @@ export function defaultSettings() {
             llm: {
                 model: "", mmproj: "None", chat_handler: "None",
                 // 本地CLIP（LLM后端=本地CLIP）：官方 Load CLIP + Generate Text
-                clip_name: "", clip_type: "qwen_image", max_length: 2048,
+                clip_name: "", clip_type: "qwen_image", max_length: 10240,
                 repetition_penalty: 1.05, presence_penalty: 0.0,
                 use_default_template: true, thinking: false,
                 backend: "llama-cpp-python", n_ctx: 32768, vram_limit: -1,
@@ -3520,7 +3520,7 @@ function renderPromptPanel(c, s, d, node) {
         })));
     clipBox.append(field("CLIP 类型", selectControl(clipTypeOptions, String(llm.clip_type || "qwen_image"),
         (v) => { llm.clip_type = v; })));
-    clipBox.append(field("max_length", numberControl(llm.max_length ?? 2048, { min: 1, max: 32768, step: 1 },
+    clipBox.append(field("max_length", numberControl(llm.max_length ?? 10240, { min: 1, max: 32768, step: 1 },
         (v) => { llm.max_length = Math.round(v); })));
     clipBox.append(field("temperature", numberControl(llm.temperature ?? 0.6, { min: 0.01, max: 2, step: 0.01 },
         (v) => { llm.temperature = v; })));
@@ -4001,19 +4001,26 @@ function renderPromptPresetPanel(c, s, node, d) {
     };
     syncSource();
 
-    // ── 🪄 提示词生成：按「提示词来源」的 skill 生成一次提示词 → 进「预览提示词」──
-    const testBar = el("div", "display:flex;align-items:center;gap:12px;margin:0 0 6px;flex-wrap:wrap;");
-    const btnTest = el("button", "background:var(--jz-accent-bg);color:var(--jz-on-accent);border:1px solid #5b9bd5;border-radius:6px;"
-        + "height:30px;padding:0 16px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;", "提示词生成");
-    btnTest.type = "button";
-    btnTest.title = "按「提示词来源」的 skill 生成一次提示词，结果显示在下方「预览提示词」（不落盘、不进采样、不占队列）";
-    btnTest.addEventListener("mousedown", (e) => e.stopPropagation());
-    const testState = el("span", "font-size:12px;color:var(--descrip-text,var(--jz-text-dim));", "未生成");
-    testBar.append(btnTest, testState);
-    c.append(makeSectionTitle("提示词生成"), testBar);
-    c.append(el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));margin:-2px 0 12px;line-height:1.7;white-space:pre-wrap;",
-        "点「提示词生成」会按上面「提示词来源」选中的 skill + 故事风格 + 主界面提示词，向所选 LLM 后端生成一次提示词；\n"
-        + "结果只显示在下面「预览提示词」里（不落盘、不进采样、不占队列）。"));
+    // ── 📄 文本输出：勾选「仅提示词生成」→ 只跑提示词（不编码/不采样/不落盘）+ 自动静音上下游 ──
+    if (typeof s.text_only !== "boolean") s.text_only = false;
+    const outBar = el("div", "display:flex;align-items:center;gap:16px;margin:0 0 6px;flex-wrap:wrap;");
+    const outHint = el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));margin:-2px 0 12px;line-height:1.7;white-space:pre-wrap;", "");
+    const syncOutHint = () => {
+        outHint.textContent = s.text_only
+            ? "已勾选「仅提示词生成」：运行后只产出提示词并显示在下面「预览提示词」，不编码、不采样、不落盘；"
+              + "上下游节点已自动静音（取消勾选即恢复）。"
+            : "不勾选 = 正常出片（提示词生成 → 编码 → 采样 → 解码 → 落盘）。\n"
+              + "无论是否勾选，本次实际送入编码的提示词都会显示在下面「预览提示词」。";
+    };
+    const outChip = jzlChoiceChip("仅提示词生成", !!s.text_only, (on) => {
+        s.text_only = !!on;
+        mark();
+        try { node?.__jzlSetTextOnly?.(!!on); } catch (_) {}
+        syncOutHint();
+    }, "勾选后本次运行只生成提示词（结果显示在「预览提示词」），不编码/不采样/不落盘，并自动静音上下游节点");
+    outBar.append(outChip);
+    c.append(makeSectionTitle("文本输出"), outBar, outHint);
+    syncOutHint();
 
     // ── 👁 预览提示词（参考「🎭 视频编辑」）：显示测试结果 / 本次运行实际使用的最终提示词 ──
     c.append(makeSectionTitle("预览提示词"));
@@ -4037,7 +4044,7 @@ function renderPromptPresetPanel(c, s, node, d) {
     const previewBox = document.createElement("textarea");
     previewBox.readOnly = true;
     previewBox.spellcheck = false;
-    previewBox.placeholder = "点上面的「提示词生成」按当前 skill 生成提示词；或运行节点后这里显示本次实际使用的最终提示词（只读）。";
+    previewBox.placeholder = "运行节点后，这里显示本次实际送入编码的提示词（只读）；勾选「仅提示词生成」时就是本次运行的全部产出。";
     previewBox.style.cssText = "width:100%;height:220px;box-sizing:border-box;resize:vertical;"
         + "background:var(--jz-bg-raise);color:var(--jz-text);border:1px solid var(--jz-border);border-radius:4px;"
         + "padding:8px;font-size:12px;line-height:1.55;font-family:ui-monospace,Consolas,monospace;"
@@ -4059,7 +4066,7 @@ function renderPromptPresetPanel(c, s, node, d) {
 
     btnCopyPv.addEventListener("click", async () => {
         const txt = previewBox.value || "";
-        if (!txt) { pvState.textContent = "还没有内容（先点「提示词生成」或运行一次节点）"; return; }
+        if (!txt) { pvState.textContent = "还没有内容（运行一次节点后即会填充）"; return; }
         try { await copyTextToClipboard(txt, "提示词"); pvState.textContent = "📋 已复制"; }
         catch (e) { pvState.textContent = "复制失败：" + String((e && e.message) || e); }
     });
@@ -4069,43 +4076,6 @@ function renderPromptPresetPanel(c, s, node, d) {
         pvState.textContent = "已清空（下次测试/运行会重新填充）";
         pvState.style.color = "var(--descrip-text,var(--jz-text-dim))";
     });
-
-    // 🪄 提示词生成：把当前节点配置 + 主界面提示词发给后端，按所选 skill 生成一次
-    btnTest.addEventListener("click", async () => {
-        btnTest.disabled = true;
-        const oldTxt = btnTest.textContent;
-        btnTest.textContent = "测试中…";
-        testState.textContent = "正在按所选 skill 生成提示词（本地模型可能需要加载，稍等）…";
-        testState.style.color = "var(--jz-warn)";
-        try {
-            const msW = (node?.widgets || []).find((x) => x.name === "manager_settings");
-            const _w = (n) => (node?.widgets || []).find((x) => x.name === n);
-            const r = await api.fetchApi("/jzl/creator_prompt_generate", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    manager_settings: readWidgetValue(msW) || "",
-                    prompt: String(readWidgetValue(_w("internal_prompt")) ?? ""),
-                    story_style: String(readWidgetValue(_w("story_style")) ?? ""),
-                    duration: String(readWidgetValue(_w("duration")) ?? ""),
-                    prompt_lang: String(((() => { try { return JSON.parse(readWidgetValue(msW) || "{}").enhance?.prompt_lang || ""; } catch (_) { return ""; } })()) || ""),
-                }),
-            });
-            const j = await r.json().catch(() => ({}));
-            if (!j || j.ok === false || !j.text) throw new Error((j && j.error) || "后端未返回文本");
-            node.__jzlLastPromptTime = new Date().toLocaleTimeString();
-            applyPreview(j.text, `生成 · ${j.source || j.backend || "LLM"}`);
-            testState.textContent = `✅ 已生成（${j.source || j.backend || "LLM"}，${j.seconds ?? "?"} 秒）`;
-            testState.style.color = "var(--jz-ok, #57d977)";
-        } catch (e) {
-            testState.textContent = "❌ " + String((e && e.message) || e);
-            testState.style.color = "var(--jz-error, #e55)";
-        } finally {
-            btnTest.disabled = false;
-            btnTest.textContent = oldTxt;
-        }
-    });
-
 
     // ── ③ 镜头参数预设（原「🎯 镜头参数预设」面板，收进这里；始终展开、不折叠）──
     c.append(makeSectionTitle("镜头参数预设"));
@@ -5555,7 +5525,7 @@ function buildModal(node, data, panelId) {
         }
         case "prompt": renderPromptPanel(panelBox, settings, d, node); break;
         case "preference": renderPrefPanel(panelBox, settings, d, node); break;
-        case "prompt_preset": renderPromptPresetPanel(panelBox, settings, d, node); break;
+        case "prompt_preset": renderPromptPresetPanel(panelBox, settings, node, d); break;
         case "preference_settings": renderPreferenceSettingsPanel(panelBox, settings); break;
         case "video_params": renderVideoParamsPanel(panelBox, settings, node, d); break;
         case "save_settings": renderSaveSettingsPanel(panelBox, settings, node, d); break;
@@ -6497,6 +6467,10 @@ app.registerExtension({
                 try { self.setDirtyCanvas?.(true, true); } catch (_) {}
             };
 
+            // 「仅提示词生成」勾选 → 静音/恢复上下游（与导演台「仅提示词输出」同一套 mute 逻辑）
+            self.__jzlSetTextOnly = (on) => {
+                try { jzlSetPurePromptMute(self, !!on); } catch (_) {}
+            };
             loadManager(self).then((data) => {
                 // ⭐ 段数 widget 自愈：旧工作流可能把下拉用的「生成N段」存进了短剧导演台的数值输入
                 // → ComfyUI 校验会拒绝整个 prompt。加载时静默归一化为该 widget 的合法形态。
@@ -6505,6 +6479,8 @@ app.registerExtension({
                 try { applyStyleLabels(data.story_style_labels); } catch (_) {}
                 // 恢复「参考元素切换」保存的状态（显示引用/纯文本），刷新不丢失
                 self.__jzlAlignMode = (data?.settings && data.settings.align_mode === "text") ? "text" : "ref";
+                // 恢复「仅提示词生成」保存的勾选状态 → 同步静音上下游（刷新不丢失）
+                try { self.__jzlSetTextOnly?.(!!(data?.settings && data.settings.text_only)); } catch (_) {}
                 updateDisplay();
                 refreshAssets();
                 updateInfo();

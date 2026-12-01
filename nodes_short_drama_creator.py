@@ -353,7 +353,7 @@ MANAGER_DEFAULTS = {
             "mmproj": "None",
             "chat_handler": "None",
             # 本地CLIP（LLM后端=本地CLIP 时用）：官方 Load CLIP + Generate Text
-            "clip_name": "", "clip_type": "qwen_image", "max_length": 2048,
+            "clip_name": "", "clip_type": "qwen_image", "max_length": 10240,
             "repetition_penalty": 1.05, "presence_penalty": 0.0,
             "use_default_template": True, "thinking": False,
             "backend": "llama-cpp-python",
@@ -3954,7 +3954,7 @@ def _llm_clip_generate(enhance, system_prompt, user_msg, tag="短剧创作"):
         out = TextGenerateV2.execute(
             clip=clip_obj,
             prompt=user_msg,
-            max_length=int(llm.get("max_length") or 2048),
+            max_length=int(llm.get("max_length") or 10240),
             sampling_mode={
                 "sampling_mode": "on",
                 "temperature": float(llm.get("temperature") or 0.6),
@@ -4417,13 +4417,18 @@ def _next_retake_filename(dir_path, stem):
 
 
 def _clip_script_processor(story, manager, video_count, story_style, story_name, duration, prompt_lang,
-                           seed, gen_dir=None):
-    """本地CLIP 拆解：用「拆解 skill」当系统提示词，由 CLIP 文本生成模型产出分段提示词。
+                           seed, gen_dir=None, segment_count_label="剧情决定",
+                           ref_image_intro="", ref_video_intro="", ref_audio_intro="",
+                           enable_scene=True, enable_props=True, enable_video=True, enable_audio=True,
+                           mode="拆解模式 (Decompose)", seam_runway=0.0):
+    """本地CLIP 拆解：**与 llama/API 完全同一套系统提示词**（强制层骨架 + 拆解 skill），只是把「谁来写」换成 CLIP。
 
-    与 llama/API 链路（官方 ScriptProcessor）输出同一套格式（[SHOT_START] + ===H3_PROMPT===），
-    只是把「谁来写」换成了本地 CLIP。失败时把错误文本返回给调用方（由调用方终止）。
+    之前这里只把 skill 当系统提示词、完全没带强制层 → 六段 Ref2VA 字段格式、[SHOT_START] 分段块、
+    调度指令 slots、时间戳、视觉锚点表/状态账本、参考素材对照表全部缺失，CLIP 只能自由发挥 → 格式全错。
+    现在统一走 presets.script.build_shot_prompt（与官方 ScriptProcessor 同一份骨架）。
     """
     from .nodes_llama import _repair_segment_timestamps, _next_generation_dir
+    from .presets.script import build_shot_prompt
 
     enhance = manager.get("enhance") or {}
     _lang = "zh" if "ZH" in str(prompt_lang or "") else "en"
@@ -4437,25 +4442,64 @@ def _clip_script_processor(story, manager, video_count, story_style, story_name,
             task, rules = "", ""
     if not (task or rules):
         return story, "[错误] 本地CLIP：没找到内置拆解 skill（skills/jzl_creator/mode）"
-    style_text = _resolve_style_text(manager, story_style, lang=_lang)
-    system_prompt = "\n\n".join(x for x in (
-        rules or task, (f"【故事风格】\n{style_text}" if style_text else ""),
-    ) if x)
+
+    # 与 llama/API 链路同一份骨架（强制层 + 强化层），少一样 CLIP 就会写出格式错的东西
+    try:
+        system_prompt = build_shot_prompt(
+            user_story=(story or "").strip(), mode=mode, story_style=story_style,
+            segment_count_label=segment_count_label, lang=_lang, segment_duration=duration,
+            ref_image_intro=ref_image_intro, ref_video_intro=ref_video_intro, ref_audio_intro=ref_audio_intro,
+            enable_scene=enable_scene, enable_props=enable_props,
+            enable_video=enable_video, enable_audio=enable_audio,
+            preference=_build_preference(enhance, _lang),
+            custom_rules=(enhance.get("system_prompt") or "").strip(),
+            seam_runway=float(seam_runway or 0.0),
+            skill_task=task, skill_rules=rules)
+    except Exception as _e:
+        return story, f"[错误] 本地CLIP 组装系统提示词失败：{_e}"
 
     _vc_auto = bool(manager.get("_jzl_auto_count"))
     _vc_mode, _vc_n = _parse_video_count(video_count)
     if _vc_mode == "auto":
         _vc_auto = True
+    # ⚠️ max_length 必须放大：拆解要一次写出 N 段 ×（分段信息 + 六段提示词 + 调度指令），
+    #    面板默认 2048 tokens 只够 1~2 段，会被硬截断 → 输出格式看起来"完全不对"。
+    #    这里按段数给下限（每段约 1200 tokens + 余量），只放大不缩小，上限 16384。
+    _need_seg = 6 if _vc_auto else max(1, _vc_n or VIDEO_COUNT_FALLBACK)
+    _llm_cfg = dict(enhance.get("llm") or {})
+    _want_max = min(16384, 1200 * int(_need_seg) + 800)
+    _old_max = int(_llm_cfg.get("max_length") or 10240)
+    _llm_cfg["max_length"] = max(_old_max, _want_max)
+    if _llm_cfg["max_length"] != _old_max:
+        print(f"[JZL-短剧创作] 本地CLIP：max_length {_old_max} → {_llm_cfg['max_length']}"
+              f"（按 {_need_seg} 段估算，避免六段提示词被截断）")
+    enhance = {**enhance, "llm": _llm_cfg}
+
     _dlo, _dhi, _ = _parse_duration_spec(duration)
-    _seg_clause = ("请按剧情时间线长度自动决定分段数（最少 1 段，最多 60 段）"
+    _seg_clause = ("请按剧情发展的时间线长度自动决定分段数（最少 1 段，最多 56 段；剧情很短时宁可用 1 段长镜）"
                    if _vc_auto else f"请生成恰好 {_vc_n or VIDEO_COUNT_FALLBACK} 个分段")
     _dur_clause = (f"每段视频固定 {int(_dlo)} 秒" if _dlo == _dhi
-                   else f"每段视频时长 {int(_dlo)}~{int(_dhi)} 秒（写进该段 **时长** 字段）")
-    user_msg = f"{_seg_clause}，{_dur_clause}，输出 [SHOT_START]...[SHOT_END] 完整块（分段信息 + 六段提示词 + 调度指令）。"
+                   else f"每段视频时长在 {int(_dlo)}~{int(_dhi)} 秒区间内，由你按剧情弧线给每段分配实际秒数（写进该段 **时长** 字段）")
+    user_msg = (f"{_seg_clause}，{_dur_clause}，"
+                f"严格按系统规范输出 [SHOT_START]...[SHOT_END] 完整块（分段信息 + 六段 Ref2VA 提示词 + 调度指令）。")
 
     out = _llm_chat(enhance, system_prompt, user_msg, seed)
     if not out or out.startswith(("[错误]", "[API 错误]", "[API 配置错误]", "[LLM 错误]")):
         return story, (out or "[错误] 本地CLIP 生成失败")
+    # 去掉模型偶尔加的 markdown 代码围栏，再检查分段块是否完整（截断/跑偏时给明确诊断，而不是让下游默默失败）
+    _txt = str(out).strip()
+    if _txt.startswith("```"):
+        _lines = _txt.splitlines()
+        if _lines and _lines[0].startswith("```"):
+            _lines = _lines[1:]
+        if _lines and _lines[-1].strip().startswith("```"):
+            _lines = _lines[:-1]
+        _txt = "\n".join(_lines).strip()
+    if "[SHOT_START]" not in _txt or "[SHOT_END]" not in _txt:
+        print("[JZL-短剧创作] ⚠️ 本地CLIP 输出里没有完整的 [SHOT_START]…[SHOT_END] 分段块："
+              "常见原因是 max_length 被截断或 CLIP 模型偏小 → 已尽量修复；"
+              "仍不合规时可把「max_length」调大、减少段数，或改用本地LLM/在线API")
+    out = _txt + ("\n" if not _txt.endswith("\n") else "")
     out, _ = _repair_segment_timestamps(out)
     if gen_dir is None:
         gen_dir = _next_generation_dir(story_name)
@@ -4486,10 +4530,18 @@ def _run_script_processor(story, manager, video_count, story_style, story_name, 
 
     enhance = manager.get("enhance") or {}
     _lang = "zh" if "ZH" in str(prompt_lang or "") else "en"
-    # 本地CLIP 后端：用「拆解 skill」当系统提示词，走 CLIP 文本生成（不经过 llama-cpp）
+    _vc_auto0 = bool(manager.get("_jzl_auto_count"))
+    _vc_mode0, _vc_n0 = _parse_video_count(video_count)
+    _seg_label0 = "剧情决定" if (_vc_auto0 or _vc_mode0 == "auto") else str(_vc_n0 or VIDEO_COUNT_FALLBACK)
+    # 本地CLIP 后端：用**同一套系统提示词骨架**（强制层 + 拆解 skill）走 CLIP 文本生成（不经过 llama-cpp）
     if _llm_backend_kind(enhance) == "clip":
-        return _clip_script_processor(story, manager, video_count, story_style, story_name,
-                                      duration, prompt_lang, seed, gen_dir=gen_dir)
+        return _clip_script_processor(
+            story, manager, video_count, story_style, story_name, duration, prompt_lang, seed,
+            gen_dir=gen_dir, segment_count_label=_seg_label0,
+            ref_image_intro=ref_image_intro, ref_video_intro=ref_video_intro, ref_audio_intro=ref_audio_intro,
+            enable_scene=enable_scene, enable_props=enable_props,
+            enable_video=enable_video, enable_audio=enable_audio,
+            mode=mode, seam_runway=seam_runway)
     from .llama_backend import LLAMA_CPP_STORAGE
     _skill_task, _skill_rules = _resolve_mode_skill(manager, lang=_lang)
     is_api = "api" in str(enhance.get("llm_backend", ""))
@@ -4537,7 +4589,9 @@ def _run_script_processor(story, manager, video_count, story_style, story_name, 
         seed=seed,
         force_offload=script_force_offload,
         save_states=False,
-        llm_backend=enhance.get("llm_backend") or "本地模型 [local]",
+        # ⚠️ 共享 ScriptProcessor 只认 "local" / "api" 关键字，而本节点存的是「本地LLM [llm]」
+        # → 必须归一化后再传，否则会走到它的「请连接 llama_model」兜底分支（选本地LLM 时报错）。
+        llm_backend=("在线API [api]" if is_api else "本地模型 [local]"),
         llama_model=custom_config if not is_api else None,
         parameters=parameters if not is_api else None,
         api_config=json.dumps(enhance.get("api") or {}, ensure_ascii=False) if is_api else None,
@@ -5051,6 +5105,17 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         _llm_finish(enhance)
         _seed_ui = _build_seed_ui(manager, enhance, seed_control, current_seed, llm_seed)
 
+        # ── 📄 文本输出 →「仅提示词生成」：只产出提示词（不编码/不采样/不落盘），结果推给「预览提示词」 ──
+        if bool(manager.get("text_only")):
+            _pv = prompt_input or ""
+            print(f"[JZL-短剧创作] 📄 仅提示词生成：提示词已生成（{len(_pv)} 字），本次不编码、不采样、不落盘。")
+            print("[JZL-短剧创作]    ✔ 结果已推送到「📝 提示词预设 → 预览提示词」；取消勾选即恢复正式出片。")
+            return io.NodeOutput([], _pv,
+                                 block_execution="📄 仅提示词生成：提示词已产出（见「预览提示词」），"
+                                                 "本次不采样；取消勾选「仅提示词生成」后重新运行即出片。",
+                                 ui={"jzl_creator_prompt": [_pv],
+                                     "jzl_text_only": ["1"]})
+
         # ── 分段：按 [SHOT_START] 块切分（每段一个独立新提示词 → 剧情持续推进）──
         shots = re.findall(r'\[SHOT_START\](.*?)\[SHOT_END\]', prompt_input or "", re.DOTALL)
         if _retake_rel:
@@ -5073,6 +5138,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
             errors.append(f"无法创建输出目录：{out_video_dir}（{_me}）")
         _batch = _next_batch(out_video_dir, _safe_story)
         _seg_start = _next_counter(out_video_dir, f"{_safe_story}_{_batch}次生成分段")
+        _enc_prompts = []          # 本次实际送入编码的提示词（逐段）→ 推回前端「预览提示词」
         first_seed = None
         # ♾️ 拼接保同时收集各段无損 WAV → 合并时「音频统一编码一次」（消除段边界 AAC 误差）
         _merge_wavs = [] if save_mode == "拼接保存" else None
@@ -5115,6 +5181,8 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
             seg_len = _seg_len_for(raw, gen_duration_lo)
             print(f"[JZL-短剧创作] 分段 {i + 1}/{count} 生成中（{mode}，{seg_len} 帧"
                   f"，种子 {seed}，参考 {len(ref_images)}图/{len(ref_videos)}视频/{len(ref_audios)}音频）")
+            # 本段送入编码的提示词 → 记下来，运行结束后原样显示在「预览提示词」
+            _enc_prompts.append(f"—— 分段 {i + 1}/{count} ——\n{h3}" if count > 1 else h3)
             try:
                 # ① 编码（ref2va，与官方 ReferenceToVideo 一致；**每段都重新注入原始参考**→ 抗长链漂移）
                 positive, latent = _encode_refs(
@@ -5267,5 +5335,6 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
             print(f"[JZL-短剧创作] ⚠️ VIDEO 输出不可用（comfy_api.input_impl.VideoFromFile）：{_ve}")
         # 👁 预览提示词：把本次实际使用的最终提示词推回前端（面板「预览提示词」实时显示）
         _ui_out = dict(_seed_ui or {})
-        _ui_out["jzl_creator_prompt"] = [prompt_input or ""]
+        # 预览提示词：优先给「本次实际送入编码」的逐段提示词；一段都没编码（缺模型等）→ 退回处理后的整份提示词
+        _ui_out["jzl_creator_prompt"] = ["\n\n".join(_enc_prompts) if _enc_prompts else (prompt_input or "")]
         return io.NodeOutput(videos, prompt_input, ui=_ui_out)

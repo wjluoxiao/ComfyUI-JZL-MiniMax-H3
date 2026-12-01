@@ -77,6 +77,28 @@ class DecomposeSkillContentTest(unittest.TestCase):
         self.assertIn("避免同机位同景别硬切", self.zh)
         self.assertNotIn("相邻分段不能使用相同景别", self.text)
         self.assertIn("Adjacent [Shot N]", self.en)
+        # 一镜到底/单镜分段豁免（否则与「一镜到底」偏好死锁）
+        self.assertIn("单镜分段 / 一镜到底例外", self.zh)
+        self.assertIn("Single-shot / one-take exception", self.en)
+        self.assertNotIn("至少 2 种景别", self.text)
+        self.assertNotIn("at least 2 sizes", self.text)
+
+    def test_action_field_and_density_are_not_in_conflict(self):
+        """「1~3 句」只约束动作描述字段；单镜内的复杂动作允许空行分拍。"""
+        self.assertIn("**动作描述**字段", self.zh)
+        self.assertIn("the **Action** field", self.en)
+        self.assertIn("要么切镜，要么在镜内用空行分拍", self.zh)
+        self.assertIn("either gets a cut or is written as blank-line-separated beats", self.en)
+        # 旧的“禁 2 秒复杂动作 / 只切一次”死锁写法已移除
+        self.assertNotIn("禁止一个镜头里塞两秒以上的连续复杂动作", self.text)
+        self.assertNotIn("同一个动作只切一次", self.text)
+
+    def test_state_wording_is_precise(self):
+        """状态：不是笼统“只增不减”（特效会散、道具会易手），而是“严禁无因变化”。"""
+        self.assertIn("状态严禁无因变化", self.zh)
+        self.assertIn("State never changes without cause", self.en)
+        self.assertNotIn("状态只增不减", self.text)
+        self.assertNotIn("State only accumulates", self.text)
 
     def test_fact_density_is_graded(self):
         self.assertIn("按节奏分级", self.zh)
@@ -117,6 +139,14 @@ class DecomposeSkillContentTest(unittest.TestCase):
             self.assertTrue(rules.strip(), lang)
             self.assertNotIn("{Seam_", task + rules)
             self.assertIn("{Segment_Count}", task, lang)
+
+
+    def test_forced_layer_shot_size_has_one_take_exception(self):
+        """强制层审查项也必须承认单镜/一镜到底例外，否则与 skill 豁免互相抵消。"""
+        script = _read(os.path.join(_ROOT, "presets", "script.py"))
+        self.assertIn("单镜分段 / 一镜到底例外", script)
+        en = _read(os.path.join(_ROOT, "presets", "prompt_texts_en.py"))
+        self.assertIn("single-shot / one-take exception", en)
 
 
 class SkillBoundaryTest(unittest.TestCase):

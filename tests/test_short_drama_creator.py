@@ -205,7 +205,7 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
     def test_prompt_preset_panel_wiring(self):
         js = _read(JS_FILE)
         self.assertIn('prompt_preset: { label: "📝 提示词预设" }', js)
-        self.assertIn('case "prompt_preset": renderPromptPresetPanel(panelBox, settings, d, node); break;', js)
+        self.assertIn('case "prompt_preset": renderPromptPresetPanel(panelBox, settings, node, d); break;', js)
         panel = js[js.index("function renderPromptPresetPanel"):]
         panel = panel[:panel.index("\nfunction ")]
         for needle in ('makeSectionTitle("提示词来源")',
@@ -298,18 +298,19 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
                      'makeSectionTitle("故事扩写设置")'):
             self.assertNotIn(gone, lp, gone)
 
-    def test_llm_test_button_and_preview_panel(self):
-        """「提示词生成」+「预览提示词」在 📝 提示词预设（镜头参数预设之前）。"""
+    def test_text_output_toggle_and_preview_panel(self):
+        """「文本输出 / 仅提示词生成」勾选项 + 「预览提示词」在 📝 提示词预设（镜头参数预设之前）。"""
         js = _read(JS_FILE)
         pres = js[js.index("function renderPromptPresetPanel"):]
         pres = pres[:pres.index("\nfunction ")]
-        self.assertIn('makeSectionTitle("提示词生成")', pres)
-        self.assertIn('"提示词生成"', pres)
-        self.assertIn('/jzl/creator_prompt_generate', pres)
+        self.assertIn('makeSectionTitle("文本输出")', pres)
+        self.assertIn('jzlChoiceChip("仅提示词生成"', pres)
+        self.assertIn('s.text_only = !!on;', pres)
+        self.assertIn("node?.__jzlSetTextOnly?.(!!on)", pres)
         self.assertIn('makeSectionTitle("预览提示词")', pres)
         self.assertIn("previewBox.readOnly = true;", pres)
-        # 顺序：提示词生成 → 预览提示词 → 镜头参数预设
-        order = ['makeSectionTitle("提示词生成")',
+        # 顺序：文本输出 → 预览提示词 → 镜头参数预设
+        order = ['makeSectionTitle("文本输出")',
                  'makeSectionTitle("预览提示词")', 'makeSectionTitle("镜头参数预设")']
         idx = [pres.index(x) for x in order]
         self.assertEqual(idx, sorted(idx), idx)
@@ -319,15 +320,51 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertIn("jzl_creator_prompt", js)
         self.assertIn("const apiCfg = p.api || (p.api = {});", js)
         self.assertNotIn("const api = p.api", js)
-        # 大语言模型配置里不再有这两块
+        # 大语言模型配置里不再有这些块
         lp = js[js.index("function renderPromptPanel"):]
         lp = lp[:lp.index("\nfunction ")]
-        for gone in ('makeSectionTitle("提示词生成")', 'makeSectionTitle("预览提示词")',
+        for gone in ('makeSectionTitle("文本输出")', 'makeSectionTitle("预览提示词")',
                      '"/jzl/creator_prompt_generate"'):
             self.assertNotIn(gone, lp, gone)
 
+    def test_panel_argument_order_matches_signature(self):
+        """面板调用实参顺序必须与函数签名一致（曾把 prompt_preset 传成 (c,s,d,node) → node 拿错、mute 失效）。"""
+        import re
+        js = _read(JS_FILE)
+        for m in re.finditer(r"function (render\w+)\(([^)]*)\)", js):
+            name, params = m.group(1), [p.strip() for p in m.group(2).split(",") if p.strip()]
+            if len(params) < 3:
+                continue
+            call = re.search(r"case \"[a-z_]+\": %s\(([^)]*)\);" % re.escape(name), js)
+            if not call:
+                continue
+            args = [a.strip() for a in call.group(1).split(",")]
+            self.assertEqual(len(params), len(args), f"{name}: {params} vs {args}")
+            # 形参名可能与实参名不同（c↔panelBox 等），但 node / d / settings 的位置必须一一对应
+            for token in ("node", "d", "settings"):
+                if token in params:
+                    self.assertEqual(params.index(token), args.index(token),
+                                     f"{name}: 形参 {params} 与调用 {args} 顺序不一致")
+
+    def test_text_only_backend_and_mute(self):
+        """勾选「仅提示词生成」→ 后端只产出提示词并推回预览；前端静音上下游（同导演台）。"""
+        py = _read(PY_FILE)
+        self.assertIn("text_only", py)
+        self.assertIn('if bool(manager.get("text_only")):', py)
+        self.assertIn("仅提示词生成：提示词已生成", py)
+        # 只有勾选分支在采样循环之前返回
+        self.assertLess(py.index('if bool(manager.get("text_only")):'),
+                        py.index("for i in range(count):"))
+        # 运行中也把「实际送入编码的提示词」推回预览（逐段）
+        self.assertIn('_enc_prompts.append(', py)
+        self.assertIn('"\\n\\n".join(_enc_prompts)', py)
+        js = _read(JS_FILE)
+        self.assertIn("self.__jzlSetTextOnly = (on) => {", js)
+        self.assertIn("jzlSetPurePromptMute(self, !!on);", js)
+        self.assertIn("self.__jzlSetTextOnly?.(!!(data?.settings && data.settings.text_only));", js)
+
     def test_prompt_generate_uses_skill(self):
-        """后端「提示词生成」必须按「提示词来源」走 skill（主界面文本 = 原样返回）。"""
+        """后端「提示词生成」预览接口仍按「提示词来源」走 skill（主界面文本 = 原样返回）。"""
         py = _read(PY_FILE)
         self.assertIn("def _preview_generate_prompt(", py)
         self.assertIn('if source == "主界面文本":', py)
@@ -335,9 +372,9 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         init = _read(os.path.join(_ROOT, "__init__.py"))
         self.assertIn('@PromptServer.instance.routes.post("/jzl/creator_prompt_generate")', init)
         self.assertIn("_preview_generate_prompt(cfg, prompt_text, story_style, duration, prompt_lang)", init)
-        # 按钮高度与其它控件统一（30px）
+        # UI 上不再放这个按钮（改为「仅提示词生成」勾选项）
         js = _read(JS_FILE)
-        self.assertIn('height:30px;padding:0 16px;', js)
+        self.assertNotIn('"提示词生成"', js)
 
     def test_seed_and_inference_inside_local_llm(self):
         """随机种子 / 指令推理 属于「本地 LLM 模型」区块（本地CLIP / 在线API 不显示）。"""
@@ -377,9 +414,42 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         for gone in ("advCLIP", "detCLIP", "sumCLIP"):
             self.assertNotIn(gone, clip_seg, gone)
 
+    def test_llm_backend_normalized_for_script_processor(self):
+        """共享 ScriptProcessor 只认 local/api 关键字，本节点存「本地LLM [llm]」→ 必须归一化后再传。"""
+        py = _read(PY_FILE)
+        self.assertIn('llm_backend=("在线API [api]" if is_api else "本地模型 [local]")', py)
+        self.assertNotIn('llm_backend=enhance.get("llm_backend")', py)
+
+    def test_local_clip_uses_same_skeleton_as_llm(self):
+        """本地CLIP 必须与 llama/API 用同一套系统提示词骨架（否则六段格式/调度全缺）。"""
+        py = _read(PY_FILE)
+        i = py.index("def _clip_script_processor(")
+        seg = py[i:py.index("\ndef ", i + 10)]
+        self.assertIn("from .presets.script import build_shot_prompt", seg)
+        self.assertIn("system_prompt = build_shot_prompt(", seg)
+        for needle in ("ref_image_intro=", "enable_scene=", "skill_task=task", "skill_rules=rules",
+                       "seam_runway=", "segment_count_label=", "preference=_build_preference("):
+            self.assertIn(needle, seg, needle)
+        # 调用方把这些上下文一起传下去
+        caller = py[py.index("def _run_script_processor("):]
+        caller = caller[:caller.index("\ndef ")]
+        self.assertIn("segment_count_label=_seg_label0", caller)
+        self.assertIn("mode=mode, seam_runway=seam_runway", caller)
+        self.assertIn("ref_image_intro=ref_image_intro", caller)
+
+    def test_local_clip_raises_max_length_and_sanitizes(self):
+        """CLIP 拆解要一次写 N 段六段提示词：max_length 按段数放大，输出还要去围栏并做完整性诊断。"""
+        py = _read(PY_FILE)
+        i = py.index("def _clip_script_processor(")
+        seg = py[i:py.index("\ndef ", i + 10)]
+        self.assertIn("1200 * int(_need_seg) + 800", seg)
+        self.assertIn('_llm_cfg["max_length"] = max(_old_max, _want_max)', seg)
+        self.assertIn('if _txt.startswith("```"):', seg)
+        self.assertIn('if "[SHOT_START]" not in _txt or "[SHOT_END]" not in _txt:', seg)
+
     def test_llm_test_endpoint_and_prompt_ui(self):
         py = _read(PY_FILE)
-        self.assertIn('_ui_out["jzl_creator_prompt"] = [prompt_input or ""]', py)
+        self.assertIn('_ui_out["jzl_creator_prompt"] = ["\\n\\n".join(_enc_prompts)', py)
         init = _read(os.path.join(_ROOT, "__init__.py"))
         self.assertIn('@PromptServer.instance.routes.post("/jzl/creator_llm_test")', init)
         self.assertIn("帮我生成一段200字的提示词，展示大写字母JZL悬浮在空中闪着金色光芒。", init)
