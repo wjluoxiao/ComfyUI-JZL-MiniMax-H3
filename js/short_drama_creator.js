@@ -3937,8 +3937,6 @@ function renderPromptPresetPanel(c, s, node, d) {
     };
 
     // ①-1 使用主界面文本：严格对齐 / 自由模式
-    subMain.append(el("div", "font-size:12px;color:var(--jz-warn);line-height:1.7;margin:0 0 8px 172px;white-space:pre-wrap;",
-        "✔ 直接使用节点主界面「📝 提示词」框里的内容，不加载任何 skill、不调用 LLM。"));
     (() => {
         const row = el("div", "display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap;");
         const cbs = [];
@@ -4007,20 +4005,36 @@ function renderPromptPresetPanel(c, s, node, d) {
     const outHint = el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));margin:-2px 0 12px;line-height:1.7;white-space:pre-wrap;", "");
     const syncOutHint = () => {
         outHint.textContent = s.text_only
-            ? "已勾选「仅提示词生成」：运行后只产出提示词并显示在下面「预览提示词」，不编码、不采样、不落盘；"
-              + "上下游节点已自动静音（取消勾选即恢复）。"
-            : "不勾选 = 正常出片（提示词生成 → 编码 → 采样 → 解码 → 落盘）。\n"
-              + "无论是否勾选，本次实际送入编码的提示词都会显示在下面「预览提示词」。";
+            ? "已勾选 =「仅提示词生成」，不编码、不采样、不落盘。"
+            : "不勾选 = 正常出片（提示词生成 → 编码 → 采样 → 解码 → 落盘）。";
     };
     const outChip = jzlChoiceChip("仅提示词生成", !!s.text_only, (on) => {
         s.text_only = !!on;
         mark();
         try { node?.__jzlSetTextOnly?.(!!on); } catch (_) {}
         syncOutHint();
-    }, "勾选后本次运行只生成提示词（结果显示在「预览提示词」），不编码/不采样/不落盘，并自动静音上下游节点");
+    }, "勾选后本次运行只生成提示词（结果显示在「预览提示词」），不编码/不采样/不落盘，并自动静音上下游节点", { compact: true });
     outBar.append(outChip);
     c.append(makeSectionTitle("文本输出"), outBar, outHint);
     syncOutHint();
+
+    // ── 💾 提示词保存位置（手动控制生成的提示词存哪；写法同「视频保存目录」：文件夹/文件名）──
+    if (typeof s.prompt_dir !== "string" || !s.prompt_dir.trim()) s.prompt_dir = "jzl/提示词/MiniMax短剧制作";
+    const pdirInp = document.createElement("input");
+    pdirInp.className = "jzl-input";
+    pdirInp.type = "text";
+    pdirInp.value = s.prompt_dir;
+    pdirInp.placeholder = "jzl/提示词/MiniMax短剧制作";
+    pdirInp.title = "提示词保存位置：写法「文件夹/文件名」。例 jzl/提示词/MiniMax短剧制作 → output/jzl/提示词/，文件名以 MiniMax短剧制作 开头";
+    pdirInp.style.cssText = "flex:1 1 0;min-width:0;";
+    pdirInp.addEventListener("mousedown", (e) => e.stopPropagation());
+    pdirInp.addEventListener("change", () => {
+        const v = String(pdirInp.value || "").trim() || "jzl/提示词/MiniMax短剧制作";
+        pdirInp.value = v;
+        s.prompt_dir = v;
+        mark();
+    });
+    c.append(field("提示词保存位置", pdirInp));
 
     // ── 👁 预览提示词（参考「🎭 视频编辑」）：显示测试结果 / 本次运行实际使用的最终提示词 ──
     c.append(makeSectionTitle("预览提示词"));
@@ -4161,16 +4175,24 @@ function jzlPanelCard() {
 }
 
 /** 可选 chip（带边框的方框勾选，选中橙色高亮）。返回元素，元素上挂 __set(on) 用于外部同步。 */
-function jzlChoiceChip(label, checked, onChange, title) {
-    const chip = el("label", "display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:6px;"
+function jzlChoiceChip(label, checked, onChange, title, opts) {
+    // compact=true：与同面板普通按钮等高（12px 字号 / 4px 竖向内距），避免勾选项比按钮高一头
+    const compact = !!(opts && opts.compact);
+    const chip = el("label", "display:inline-flex;align-items:center;gap:8px;border-radius:6px;"
+        + "padding:" + (compact ? "4px 10px" : "6px 12px") + ";"
         + "border:2px solid " + (checked ? BOX_SEL.border : BOX_IDLE.border) + ";"
         + "background:" + (checked ? BOX_SEL.bg : BOX_IDLE.bg) + ";color:" + (checked ? BOX_SEL.fg : BOX_IDLE.fg) + ";"
-        + "font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;user-select:none;");
+        + "font-size:" + (compact ? "12px" : "13px") + ";font-weight:600;line-height:1.4;"
+        + "cursor:pointer;white-space:nowrap;user-select:none;box-sizing:border-box;");
     if (title) chip.title = title;
-    const cb = el("input", "width:16px;height:16px;accent-color:#f59e0b;cursor:pointer;margin:0;");
+    const cb = el("input", "width:" + (compact ? "14px" : "16px") + ";height:" + (compact ? "14px" : "16px") + ";"
+        + "accent-color:#f59e0b;cursor:pointer;margin:0;");
     cb.type = "checkbox";
     cb.checked = !!checked;
-    cb.addEventListener("change", () => onChange(cb.checked));
+    cb.addEventListener("change", () => {
+        _boxPaint(chip, cb.checked);
+        onChange(cb.checked);
+    });
     chip.append(cb, el("span", "", label));
     chip.__set = (on) => {
         cb.checked = !!on;
@@ -4452,7 +4474,6 @@ function renderVideoParamsPanel(c, s, node, d) {
     c.append(el("div", "font-size:12px;color:var(--descrip-text,var(--jz-text-dim));margin:-4px 0 10px 172px;line-height:1.7;white-space:pre-line;",
         "参数：0 = LLM 按剧情时间线长度，自动计算需要生成多少段视频。\n"
         + "参数：1~60 = 设置固定生成数量，最多支持一次生成60段视频！\n"
-        + "🪄 穿透生成模式下忽略此设定：按提示词实际段数生成。"
         + (_vcNum ? "" : "（本节点该参数以下拉形式保存，面板里按数值显示与修改）")));
 
     c.append(makeSectionTitle("参考与放大"));
@@ -4754,9 +4775,7 @@ export function renderPrefPanel(c, s, d, node) {
         if (Number(sl.rho ?? 0) <= 0 && String(sl.upscaler_model || "none") === "none") msgs.push("⚠️ rho=0 且 放大模型=none 会同时关闭修正与外部提升 → 运行时直接报错，请改其一");
         else if (Number(sl.rho ?? 0) > 0 && String(sl.upscaler_model || "none") !== "none") msgs.push("ℹ️ rho>0 同时选外部放大模型属于混合实验路径（论文未验证），推荐只用其一");
         if (!slUpH3.length) msgs.push("ℹ️ models/latent_upscale_models（含二级子目录）下未找到 H3 放大模型 → 只能用 none（纯 SelfLift）");
-        msgs.push(`过渡步数 = 低分辨率 ${Math.min(ts, steps - 1)} 步 + 高分辨率 ${steps - Math.min(ts, steps - 1)} 步`);
         msgs.push("rho 随放大模型自动联动（选模型→0、none→0.6），手动改过则不再覆盖");
-        msgs.push(`放大模型在「过渡」阶段用一次（低分辨率 → 高清），高分辨率 ${steps - Math.min(ts, steps - 1)} 步 = 二采`);
         slHint.textContent = msgs.join("\n");
     };
     syncSlHint();
@@ -5122,9 +5141,6 @@ function renderVideoManagerPanel(c, node, settings, d) {
         if (refresh) refresh();
     });
     c.append(field("视频保存目录", dirInp));
-    c.append(el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));margin:-4px 0 10px 172px;line-height:1.7;white-space:pre-line;",
-        "写法：文件夹/视频名称。例 视频/MiniMax短剧 → 落盘到 output/视频/，文件名以 MiniMax短剧 开头。\n"
-        + "下方宫格直接列出这个保存目录里的视频（按文件名前缀匹配），改目录后自动刷新。"));
 
     // 保存模式已取消：恒为「分段保存」（每段生成完立即落盘，不拼接）
 
@@ -5828,27 +5844,36 @@ app.registerExtension({
 
             let infoRow = null;
             if (isShortDrama) {
-                // 🎬 短剧创作：把「生成设定」两项（风格/保存目录）与「生成详情」显示在节点上
-                // （这些参数在节点表面的原生 widget 已隐藏，改由面板设置、这里只读展示）
-                const genRow = el("div", "flex:0 0 auto;font-size:11px;color:var(--jz-info);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px;", "");
-                genRow.title = "故事风格（📝 提示词预设）/ 视频保存目录（🎬 生成视频管理）";
-                genRow.addEventListener("mousedown", (e) => e.stopPropagation());
-                container.appendChild(genRow);
-                self.__jzlGenRow = genRow;
+                // 🎬 短剧创作：节点表面三行只读摘要（生成参数 / 采样参数 / skill说明）
+                // —— 风格、保存目录等已在各自面板里设置，不再占用节点表面
+                const paramRow = el("div", "flex:0 0 auto;font-size:11px;color:var(--jz-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px;", "");
+                paramRow.title = "生成参数（分辨率 / 每段时长 / 生成段数 / LLM模式 / 语义修正），只读显示";
+                paramRow.addEventListener("mousedown", (e) => e.stopPropagation());
+                container.appendChild(paramRow);
+                self.__jzlParamRow = paramRow;
 
-                const detailRow = el("div", "flex:0 0 auto;font-size:11px;color:var(--jz-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px;", "");
-                detailRow.title = "生成详情（分辨率 / 每段帧数 / 段数 / 成片总长），只读显示";
-                detailRow.addEventListener("mousedown", (e) => e.stopPropagation());
-                container.appendChild(detailRow);
-                self.__jzlDetailRow = detailRow;
+                const sampleRow = el("div", "flex:0 0 auto;font-size:11px;color:var(--jz-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px;", "");
+                sampleRow.title = "采样参数（采样模式 / 采样步数 / 二采功能 / 随机种），只读显示";
+                sampleRow.addEventListener("mousedown", (e) => e.stopPropagation());
+                container.appendChild(sampleRow);
+                self.__jzlSampleRow = sampleRow;
+
+                const skillRow = el("div", "flex:0 0 auto;font-size:11px;color:var(--jz-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px;", "");
+                skillRow.title = "提示词来源与当前使用的拆解 skill（📝 提示词预设 → 提示词来源），只读显示";
+                skillRow.addEventListener("mousedown", (e) => e.stopPropagation());
+                container.appendChild(skillRow);
+                self.__jzlSkillRow = skillRow;
             }
 
-            // 生成信息状态行（实时显示，纯只读；值用绿色高亮；参数保存后自动同步）
             const _jzlValColor = "var(--jz-ok)";  // 结果值高亮色（区别于标签）
-            infoRow = el("div", "flex:0 0 auto;font-size:11px;color:var(--jz-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px;", "");
-            infoRow.title = "当前生成配置（LLM后端/增强 + 采样步数/二采/采样种子），只读显示";
-            infoRow.addEventListener("mousedown", (e) => e.stopPropagation());
-            container.appendChild(infoRow);
+            if (isShortDrama) {
+                infoRow = self.__jzlSampleRow;   // 短剧创作：第二行就是「采样参数」行
+            } else {
+                infoRow = el("div", "flex:0 0 auto;font-size:11px;color:var(--jz-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px;", "");
+                infoRow.title = "当前生成配置（LLM后端/增强 + 采样步数/二采/采样种子），只读显示";
+                infoRow.addEventListener("mousedown", (e) => e.stopPropagation());
+                container.appendChild(infoRow);
+            }
             const _jzlVal = (x) => `<span style="color:${_jzlValColor}">${x}</span>`;
             const updateInfo = () => {
                 try {
@@ -5858,11 +5883,15 @@ app.registerExtension({
                     const enh = s.enhance || {};
                     const sd = s.sample_decode || {};
                     const sec = sd.second || {};
-                    const mode = String(enh.llm_backend || "").includes("api") ? "API" : "本地";
-                    const enhOn = enh.enabled ? "开启" : "关闭";
+                    const _beRaw = String(enh.llm_backend || "");
+                    const beTxt = /clip/i.test(_beRaw) ? "CLIP" : (/api/i.test(_beRaw) ? "API" : "LLM");
                     const _isSL = String(sd.sample_mode || "常规采样") === "SelfLift采样";
-                    // 步数按当前采样分类取：SelfLift 有自己的独立步数（默认 8），未设置时回退共用值
-                    const steps = _isSL ? (sd.selflift?.steps ?? sd.steps ?? 8) : (sd.steps ?? 4);
+                    // 步数按当前采样分类取：SelfLift 有自己的独立步数（默认 8），未设置时回退共用值；
+                    // 常规采样 + Sigmas模式=自定义 时步数由序列决定（= 序列长度 - 1，与后端 _sample_av_custom_sigmas 一致）
+                    const _custSigN = String(sd.custom_sigmas || "").split(/[,\s]+/).filter((x) => x !== "").length;
+                    const _isCustSig = !_isSL && String(sd.sigmas_mode || "scheduler") === "custom";
+                    const steps = _isSL ? (sd.selflift?.steps ?? sd.steps ?? 8)
+                        : (_isCustSig ? Math.max(1, _custSigN - 1) : (sd.steps ?? 4));
                     // SelfLift 模式下二采被跳过（SelfLift 自身即渐进分辨率采样），显示上要说清
                     const secOn = !sec.enabled ? "关闭" : (_isSL ? "跳过(SelfLift)" : "开启");
                     const seedMode = String(sd.seed_mode || sd.seed_control || "randomize");
@@ -5873,20 +5902,35 @@ app.registerExtension({
                     // 随机种：显示「本轮实际用过的种子」——有采样种子优先；纯文本模式（不采样）用 LLM 种子；
                     // 都没有（随机模式且尚未运行）才显示「随机(运行后更新)」，避免一直停在误导性的 0
                     const seedTxt = sampSeed || llmSeed || "随机(运行后更新)";
-                    infoRow.innerHTML = `LLM模式：${_jzlVal(mode)} 丨 文本增强：${_jzlVal(enhOn)} 丨 采样：${_jzlVal(_isSL ? "SelfLift" : "常规")} 丨 采样步数：${_jzlVal(steps)} 丨 二采功能：${_jzlVal(secOn)} 丨 随机种：${_jzlVal(seedTxt)}`;
-                    // 🎬 短剧导演台：生成设定三项（运行模式 / 故事风格 / 故事名称）同步到节点上的只读行
-                    if (self.__jzlGenRow) {
-                        const _gv = (n) => {
-                            const w = (self.widgets || []).find((x) => x.name === n);
-                            const v = readWidgetValue(w);
-                            return (v === undefined || v === null) ? "" : String(v).trim();
-                        };
-                        let _sbOn = false;
-                        try {
-                            const _cfg = JSON.parse(readWidgetValue((self.widgets || []).find((x) => x.name === "manager_settings")) || "{}");
-                            _sbOn = !!((_cfg.semantic_bridge || {}).enabled);
-                        } catch (_) {}
-                        self.__jzlGenRow.textContent = `风格：${_gv("story_style") || "-"} 丨 保存目录：${_gv("story_name") || "-"} 丨 语义修正：${_sbOn ? "开" : "关"}`;
+                    infoRow.innerHTML = `采样参数：采样模式：${_jzlVal(_isSL ? "SelfLift" : "常规")} 丨 采样步数：${_jzlVal(steps)} 丨 二采功能：${_jzlVal(secOn)} 丨 随机种：${_jzlVal(seedTxt)}`;
+                    self.__jzlBackendTxt = beTxt;   // 生成参数行（updateDisplay）直接取用
+                    // 🎬 短剧创作：第三行「skill说明」= 提示词来源 + 当前 skill 文件名
+                    if (self.__jzlSkillRow) {
+                        const sk = s.skills || {};
+                        const ps = String(sk.prompt_source || "内置skill");
+                        let srcTxt = "主界面文本";
+                        let fileTxt = "-";
+                        if (ps !== "主界面文本") {
+                            const isUser = String(sk.mode_source || "builtin") === "user";
+                            srcTxt = isUser ? "自定义skill" : "内置skill";
+                            let sid = String(sk.mode_skill || "").replace(/^(?:builtin|user):/i, "");
+                            if (!sid) {
+                                // 面板未选具体文件时后端用「第一个内置 skill」→ 这里按同一规则显示
+                                const cache = JZL_SKILL_CACHE.mode;
+                                const it = Array.isArray(cache)
+                                    ? (cache.find((x) => x && x.source === "builtin") || cache[0]) : null;
+                                sid = it ? String(it.name || it.id || "").replace(/^(?:builtin|user):/i, "").replace(/\.(md|txt)$/i, "") : "";
+                                if (!sid && !self.__jzlSkillListReq) {
+                                    // 首次还没拿到列表：拉一次后重绘（只拉一次，避免反复请求）
+                                    self.__jzlSkillListReq = true;
+                                    jzlFetchSkills("mode").then(() => { try { self.__jzlUpdateInfo?.(); } catch (_) {} });
+                                }
+                                sid = sid || "默认";
+                            }
+                            fileTxt = sid;
+                        }
+                        self.__jzlSkillRow.innerHTML = `skill说明：提示词来源=${_jzlVal(srcTxt)} 丨 skill文件：${_jzlVal(fileTxt)}`;
+                        self.__jzlSkillRow.title = `提示词来源：${srcTxt}${fileTxt !== "-" ? ` / skill 文件：${fileTxt}` : ""}`;
                     }
                 } catch (_) {}
             };
@@ -6002,12 +6046,7 @@ app.registerExtension({
                 b.style.borderColor = ref ? "#f59e0b" : "#5b9bd5";
             };
             const updateAlignStatus = () => {
-                if (alignStatus) {
-                    const ref = self.__jzlAlignMode !== "text";
-                    alignStatus.textContent = `参考元素：${ref ? "显示引用" : "纯文本"}`;
-                    alignStatus.style.color = ref ? "#5ecf8a" : "#bbb";
-                    alignStatus.title = "由「🎯 参考元素切换」手动控制；已随工作流保存，刷新不丢失";
-                }
+                // 状态文字已取消：是否「显示引用」由按钮本身的橙色高亮表达，不再在标题行重复提示
                 alignBtnBg(false);
             };
             self.__updateAlignStatus = updateAlignStatus;
@@ -6422,17 +6461,27 @@ app.registerExtension({
                         out = `分辨率：${W}x${H}丨每段帧数：${fs}（落盘）丨段数：${cntTxt}丨${cutDesc}${genNote}丨成片总长：${tt}`;
                     } catch (_) { /* 解析失败则退回默认文案 */ }
                 }
-                // 🎬 短剧导演台：精简格式（分辨率 / 每段帧数 / 段数 / 成片总长）
+                // 🎬 短剧创作：第一行「生成参数」（分辨率 / 每段时长 / 生成段数 / LLM模式 / 语义修正）
+                let rowHtml = out;
                 if (self.type === SHORTDRAMA_NODE_TYPE) {
-                    const t1 = flo * cntLo, t2 = fhi * cntHi;
-                    const s1 = (t1 / 24).toFixed(2), s2 = (t2 / 24).toFixed(2);
-                    const tt = (flo === fhi && cntLo === cntHi)
-                        ? `${t1} 帧 ≈ ${s1} 秒` : `${t1}~${t2} 帧 ≈ ${s1}~${s2} 秒`;
-                    out = `分辨率：${W}x${H}丨每段帧数：${fs}丨段数：${cntTxt}丨成片总长：${tt}`;
+                    let _be = self.__jzlBackendTxt || "LLM";
+                    let _sb = false;
+                    try {
+                        const _cfg = JSON.parse((() => {
+                            const w = (self.widgets || []).find((x) => x.name === "manager_settings");
+                            return w ? readWidgetValue(w) : "";
+                        })() || "{}");
+                        const _raw = String((_cfg.enhance || {}).llm_backend || "");
+                        if (_raw) _be = /clip/i.test(_raw) ? "CLIP" : (/api/i.test(_raw) ? "API" : "LLM");
+                        _sb = !!((_cfg.semantic_bridge || {}).enabled);
+                    } catch (_) {}
+                    const _hv = (x) => `<span style="color:${_jzlValColor}">${x}</span>`;
+                    rowHtml = `生成参数：分辨率：${_hv(`${W}x${H}`)} 丨 每段时长：${_hv(`${ds}秒`)} 丨 生成段数：${_hv(cntTxt)}`
+                        + ` 丨 LLM模式：${_hv(_be)} 丨 语义修正：${_hv(_sb ? "开" : "关")}`;
+                    out = rowHtml.replace(/<[^>]+>/g, "");   // 节点表面 display_info 用纯文本
                 }
                 setWidgetValue(disp, out);
-                // DOM 里的「生成详情」紧跟状态行上方（节点表面 display_info 已隐藏）
-                if (self.__jzlDetailRow) self.__jzlDetailRow.textContent = out;
+                if (self.__jzlParamRow) self.__jzlParamRow.innerHTML = rowHtml;
             };
             self.__jzlUpdateDisplay = updateDisplay;   // 设置面板保存后由 saveManager 触发刷新
             const watchChange = (nm) => {

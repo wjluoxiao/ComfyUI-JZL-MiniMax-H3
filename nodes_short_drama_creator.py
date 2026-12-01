@@ -316,6 +316,9 @@ MANAGER_DEFAULTS = {
         },
     },
     "assets": {"images": [], "videos": [], "audios": []},
+    # 生成的提示词保存位置（相对 ComfyUI/output）：写法「文件夹/文件名」——
+    # 前面几段是文件夹，最后一段是文件名（会按「{名}_{N}次生成提示词_{编号}.txt」命名）
+    "prompt_dir": "jzl/提示词/MiniMax短剧制作",
     # ── Skill 设定（强化层可替换；强制格式层不受影响）──
     # mode_source        : 故事拆解模式 / 仅提示词输出 用内置还是自定义拆解 skill
     # expand_source_mode : 故事扩写模式 用内置还是自定义扩写 skill
@@ -3137,6 +3140,7 @@ def _write_wav(waveform, sample_rate, path):
 
 
 DEFAULT_SAVE_DIR = "视频/MiniMax短剧"
+DEFAULT_PROMPT_DIR = "jzl/提示词/MiniMax短剧制作"   # 提示词保存位置（相对 output）：文件夹/文件名
 
 
 def _creator_save_dir(raw):
@@ -3170,15 +3174,15 @@ def _safe_story_name(name):
     return s or "story"
 
 
-def _next_counter(folder, prefix):
-    """扫描 folder 下 prefix 开头的 .mp4，返回下一个 5 位编号（max+1，至少 1）。"""
+def _next_counter(folder, prefix, ext=".mp4"):
+    """扫描 folder 下 prefix 开头、指定扩展名的文件，返回下一个 5 位编号（max+1，至少 1）。"""
     if not os.path.isdir(folder):
         return 1
     mx = 0
     try:
         for fn in os.listdir(folder):
-            if fn.startswith(prefix) and fn.endswith(".mp4"):
-                m = re.search(r"_(\d{5})\.mp4$", fn)
+            if fn.startswith(prefix) and fn.endswith(ext):
+                m = re.search(rf"_(\d{{5}}){re.escape(ext)}$", fn)
                 if m:
                     mx = max(mx, int(m.group(1)))
     except Exception:
@@ -3982,14 +3986,65 @@ def _llm_clip_generate(enhance, system_prompt, user_msg, tag="短剧创作"):
             pass
 
 
+def _prompt_save_dir(manager, story_name):
+    """「📝 提示词预设 → 文本输出 → 提示词保存位置」→ (绝对目录, 文件名称)。
+
+    与「视频保存目录」同一套写法：`文件夹/文件名` —— 前面几段是 output 下的文件夹，
+    **最后一段是文件名**（实际落盘为「{名称}_{N}次生成提示词_{5位编号}.txt」）。
+    段内写「故事名」（或 {故事名}）会替换成本次故事名；为空/非法回落默认；越界一律夹回 output 内。
+    """
+    raw = str(((manager or {}).get("prompt_dir") or "")).strip() or DEFAULT_PROMPT_DIR
+    _name = _safe_story_name(story_name) or "短剧"
+    raw = raw.replace("{故事名}", _name).replace("{故事}", _name)
+    parts = []
+    for p in raw.replace("\\", "/").split("/"):
+        p = p.strip()
+        if not p or p in (".", "..") or p.endswith(":"):
+            continue
+        if p in ("故事名", "故事"):
+            p = _name
+        parts.append(_safe_story_name(p))
+    if not parts:
+        parts = ["jzl", "提示词", "MiniMax短剧制作"]
+    try:
+        root = os.path.abspath(folder_paths.get_output_directory())
+    except Exception:
+        root = os.path.abspath("output")
+    name = parts[-1]
+    d = os.path.join(root, *parts[:-1]) if len(parts) > 1 else root
+    return d, name
+
+
+def _save_generated_prompt(text, manager, story_name):
+    """把本次生成的提示词存到「提示词保存位置」，返回 (文件绝对路径, 相对 output 的路径)。
+
+    命名与分段视频同一套逻辑：{名称}_{N}次生成提示词_{5位编号}.txt（N=批次号，编号按目录递增）。
+    失败只打印警告，不影响出片。
+    """
+    try:
+        _dir, _name = _prompt_save_dir(manager, story_name)
+        os.makedirs(_dir, exist_ok=True)
+        _batch = _next_batch(_dir, _name)
+        _counter = _next_counter(_dir, f"{_name}_{_batch}次生成提示词", ext=".txt")
+        _fn = f"{_name}_{_batch}次生成提示词_{_counter:05d}.txt"
+        _p = os.path.join(_dir, _fn)
+        with open(_p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(str(text or ""))
+        try:
+            _rel = os.path.relpath(_p, os.path.abspath(folder_paths.get_output_directory()))
+        except Exception:
+            _rel = _fn
+        _rel = _rel.replace("\\", "/")
+        print(f"[JZL-短剧创作] 提示词已保存：output/{_rel}")
+        return _p, _rel
+    except Exception as e:
+        print(f"[JZL-短剧创作] ⚠️ 提示词保存失败：{e}（目标目录：{_dir if '_dir' in dir() else '?'}）")
+        return None, ""
+
+
 def _run_banner(tag, run_mode, seg_label, story_style, story_name, enhance, extra=""):
-    """四个导演台共用的运行横幅：只打关键参数（运行模式 / 分段 / 风格 / 故事 / 后端 / 增强）。"""
-    print(f"[JZL-{tag}] 运行模式={run_mode} | 分段={seg_label} | 风格「{story_style or '热血战斗'}」 | "
-          f"故事「{story_name or ''}」 | 后端={_llm_backend_label(enhance)} | "
-          f"增强={'开' if (enhance or {}).get('enabled', False) else '关'}{extra}")
-    # 会生成视频的模式下顺带报一次落盘编码器（固定位置，避免首次落盘时才突然冒出来）
-    if "仅提示词" not in str(run_mode):
-        print(f"[JZL-{tag}] 落盘编码器：{_ffmpeg_short_desc()}")
+    """运行横幅（精简单行）：运行模式 / 分段 / 后端 / 提示词来源。"""
+    print(f"[JZL-{tag}] 运行模式={run_mode} | 分段={seg_label} | 后端={_llm_backend_label(enhance)}{extra}")
 
 
 def _build_preference(enhance, lang="zh"):
@@ -4205,8 +4260,11 @@ def _resolve_mode_skill(manager, tag="管理器", lang="zh"):
     """
     cfg = _skill_cfg(manager)
     text = ""
+    mode_label = ""
     if cfg["mode_skill"]:
         text = _skill_text("mode", cfg["mode_skill"], tag, lang=lang)
+        if text:
+            mode_label = f"{'自定义' if cfg['mode_source'] == 'user' else '内置'}skill：{cfg['mode_skill']}"
     if not text:
         # 面板默认（未手动选文件）：用专属默认 skill，绝不走共享 skills/jzl、sheding/skills
         try:
@@ -4214,7 +4272,7 @@ def _resolve_mode_skill(manager, tag="管理器", lang="zh"):
             _sid = default_skill_id("mode")
             text = read_skill("mode", _sid, lang=lang) or ""
             if text:
-                print(f"[JZL-{tag}] 🎯 使用内置拆解 skill（专属默认）：{_sid}")
+                mode_label = f"内置skill：{_sid}"
         except Exception as _e:
             print(f"[JZL-{tag}] ⚠️ 读取专属默认拆解 skill 失败：{_e}")
             text = ""
@@ -4228,8 +4286,10 @@ def _resolve_mode_skill(manager, tag="管理器", lang="zh"):
     if not task:
         task = ("按「C. 执行与审查流程 → 执行时遵守」中的 skill 设定完成本次任务："
                 "把 A 的用户故事按情节拆解，并写成 MiniMax H3 可用的分段提示词（格式见 D）。")
-    if cfg["mode_skill"]:
-        print(f"[JZL-{tag}] 🎯 使用{('自定义' if cfg['mode_source'] == 'user' else '内置')}拆解 skill：{cfg['mode_skill']}")
+    try:
+        manager["_jzl_skill_label"] = mode_label
+    except Exception:
+        pass
     return (task, rules)
 
 
@@ -5038,8 +5098,21 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         # 主界面文本：段数按提示词实际分段数定（横幅与实际生成段数保持一致）
         _pt_seg = _pt_seg_count(prompt_input) if passthrough else 0
         _seg_lbl = f"{_pt_seg}段" if _pt_seg else _seg_label(manager.get("_jzl_auto_count"), _vc_count(video_count))
-        _run_banner("短剧创作", gen_mode, _seg_lbl, story_style, _raw_dir, enhance,
-                    f" | 提示词来源={prompt_source}")
+        # 先把「提示词来源」定下来（横幅要显示用了哪个 skill），再打印单行横幅
+        _src_txt = "主界面文本"
+        if not passthrough:
+            try:
+                _resolve_mode_skill(manager, lang="zh" if "ZH" in str(prompt_lang) else "en")
+                _src_txt = manager.get("_jzl_skill_label") or prompt_source
+            except Exception:
+                _src_txt = prompt_source
+        _src_txt = "自定义skill" if _src_txt == "定义skill" else _src_txt   # 显示名统一（存值不变，兼容旧工作流）
+        _banner_mode = "仅提示词生成" if bool(manager.get("text_only")) else gen_mode
+        _run_banner("短剧创作", _banner_mode, _seg_lbl, story_style, _raw_dir, enhance,
+                    f" | 提示词来源={_src_txt}")
+        # 真正要出片时才报落盘编码器（仅提示词生成不落盘，别刷这条）
+        if not bool(manager.get("text_only")):
+            print(f"[JZL-短剧创作] 落盘编码器：{_ffmpeg_short_desc()}")
 
         # 清空重建池，避免旧资产残留
         JZL_ASSET_POOL.clear()
@@ -5106,10 +5179,10 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         _seed_ui = _build_seed_ui(manager, enhance, seed_control, current_seed, llm_seed)
 
         # ── 📄 文本输出 →「仅提示词生成」：只产出提示词（不编码/不采样/不落盘），结果推给「预览提示词」 ──
+        _save_generated_prompt(prompt_input, manager, story_name)
         if bool(manager.get("text_only")):
             _pv = prompt_input or ""
             print(f"[JZL-短剧创作] 📄 仅提示词生成：提示词已生成（{len(_pv)} 字），本次不编码、不采样、不落盘。")
-            print("[JZL-短剧创作]    ✔ 结果已推送到「📝 提示词预设 → 预览提示词」；取消勾选即恢复正式出片。")
             return io.NodeOutput([], _pv,
                                  block_execution="📄 仅提示词生成：提示词已产出（见「预览提示词」），"
                                                  "本次不采样；取消勾选「仅提示词生成」后重新运行即出片。",

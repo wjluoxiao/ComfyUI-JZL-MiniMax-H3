@@ -306,6 +306,11 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertIn('makeSectionTitle("文本输出")', pres)
         self.assertIn('jzlChoiceChip("仅提示词生成"', pres)
         self.assertIn('s.text_only = !!on;', pres)
+        # 勾选后立刻变橙（同「分段重新生成」选中态），不能等面板重绘
+        self.assertIn("{ compact: true }", pres)
+        chip = js[js.index("function jzlChoiceChip"):]
+        chip = chip[:chip.index("\n}\n")]
+        self.assertIn("_boxPaint(chip, cb.checked);", chip)
         self.assertIn("node?.__jzlSetTextOnly?.(!!on)", pres)
         self.assertIn('makeSectionTitle("预览提示词")', pres)
         self.assertIn("previewBox.readOnly = true;", pres)
@@ -446,6 +451,82 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertIn('_llm_cfg["max_length"] = max(_old_max, _want_max)', seg)
         self.assertIn('if _txt.startswith("```"):', seg)
         self.assertIn('if "[SHOT_START]" not in _txt or "[SHOT_END]" not in _txt:', seg)
+
+    def test_prompt_save_dir_setting(self):
+        """「文本输出」里的提示词保存位置：写法同视频保存目录（文件夹/文件名），批次号+编号递增。"""
+        py = _read(PY_FILE)
+        self.assertIn('DEFAULT_PROMPT_DIR = "jzl/提示词/MiniMax短剧制作"', py)
+        self.assertIn('"prompt_dir": "jzl/提示词/MiniMax短剧制作"', py)
+        self.assertIn("def _prompt_save_dir(manager, story_name):", py)
+        self.assertIn("def _save_generated_prompt(text, manager, story_name):", py)
+        # 命名与分段视频同一套：{名称}_{N}次生成提示词_{编号}.txt
+        self.assertIn('f"{_name}_{_batch}次生成提示词_{_counter:05d}.txt"', py)
+        self.assertIn(", ext=\".txt\")", py)
+        self.assertIn("_save_generated_prompt(prompt_input, manager, story_name)", py)
+        # 目录不存在要自动递归创建（提示词目录 / 视频保存目录都在保存前 makedirs）
+        seg = py[py.index("def _save_generated_prompt("):]
+        seg = seg[:seg.index("\ndef ")]
+        self.assertIn("os.makedirs(_dir, exist_ok=True)", seg)
+        self.assertIn("os.makedirs(out_video_dir, exist_ok=True)", py)
+        js = _read(JS_FILE)
+        pres = js[js.index("function renderPromptPresetPanel"):]
+        pres = pres[:pres.index("\nfunction ")]
+        self.assertIn('field("提示词保存位置", pdirInp)', pres)
+        self.assertIn('"jzl/提示词/MiniMax短剧制作"', pres)
+
+    def test_logs_are_trimmed(self):
+        """日志精简：横幅一行（运行模式/分段/后端/提示词来源），不再刷 skill/编码器/✔ 冗余行。"""
+        py = _read(PY_FILE)
+        self.assertIn('f" | 提示词来源={_src_txt}"', py)
+        self.assertNotIn("使用内置拆解 skill（专属默认）", py)
+        self.assertNotIn("结果已推送到", py)
+        # 落盘编码器只在真正出片时打印
+        self.assertIn('if not bool(manager.get("text_only")):', py)
+        # 勾选「仅提示词生成」时横幅显示运行模式=仅提示词生成（不再是全自动生成）
+        self.assertIn('_banner_mode = "仅提示词生成" if bool(manager.get("text_only")) else gen_mode', py)
+        self.assertIn('_run_banner("短剧创作", _banner_mode,', py)
+
+    def test_node_surface_summary_rows(self):
+        """节点表面三行只读摘要：生成参数 / 采样参数 / skill说明（风格·保存目录不再占位）。"""
+        js = _read(JS_FILE)
+        self.assertIn("self.__jzlParamRow = paramRow;", js)
+        self.assertIn("self.__jzlSampleRow = sampleRow;", js)
+        self.assertIn("self.__jzlSkillRow = skillRow;", js)
+        self.assertNotIn("self.__jzlGenRow", js)
+        self.assertNotIn("self.__jzlDetailRow", js)
+        # 三行按顺序创建（生成参数 → 采样参数 → skill说明）
+        order = [js.index("container.appendChild(paramRow)"),
+                 js.index("container.appendChild(sampleRow)"),
+                 js.index("container.appendChild(skillRow)")]
+        self.assertEqual(order, sorted(order))
+        # 生成参数行内容（每段时长按秒、LLM 模式 LLM/CLIP/API、语义修正）
+        self.assertIn("生成参数：分辨率：", js)
+        self.assertIn("每段时长：", js)
+        self.assertIn("生成段数：", js)
+        self.assertIn('"CLIP" : (/api/i.test(_raw) ? "API" : "LLM")', js)
+        self.assertIn("语义修正：", js)
+        # 采样参数行内容
+        self.assertIn("采样参数：采样模式：", js)
+        self.assertIn("二采功能：", js)
+        # skill说明行：提示词来源 + skill 文件名（未选文件时按第一个内置 skill 显示）
+        self.assertIn("skill说明：提示词来源=", js)
+        self.assertIn("skill文件：", js)
+        self.assertIn('jzlFetchSkills("mode").then(', js)
+        # 显示名统一为「自定义skill」（存值仍是「定义skill」，兼容旧工作流）
+        self.assertIn('srcTxt = isUser ? "自定义skill" : "内置skill";', js)
+        self.assertNotIn('srcTxt = isUser ? "定义skill"', js)
+        self.assertIn('_src_txt = "自定义skill" if _src_txt == "定义skill" else _src_txt', _read(PY_FILE))
+
+    def test_custom_sigmas_steps_displayed(self):
+        """常规采样 + Sigmas模式=自定义：节点表面的采样步数 = 序列长度 - 1（与后端一致）。"""
+        js = _read(JS_FILE)
+        self.assertIn('const _isCustSig = !_isSL && String(sd.sigmas_mode || "scheduler") === "custom";', js)
+        self.assertIn('String(sd.custom_sigmas || "").split(/[,\\s]+/).filter((x) => x !== "").length', js)
+        self.assertIn("(_isCustSig ? Math.max(1, _custSigN - 1) : (sd.steps ?? 4))", js)
+        # 后端同规则：一采 custom 走 _sample_av_custom_sigmas（步数 = 序列长度 - 1）
+        py = _read(PY_FILE)
+        self.assertIn('if str(_sd.get("sigmas_mode") or "scheduler") == "custom":', py)
+        self.assertIn("_sample_av_custom_sigmas(", py)
 
     def test_llm_test_endpoint_and_prompt_ui(self):
         py = _read(PY_FILE)
