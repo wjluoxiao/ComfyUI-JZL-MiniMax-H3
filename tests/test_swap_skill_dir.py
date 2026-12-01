@@ -156,6 +156,44 @@ class SwapSkillDirWiringTest(unittest.TestCase):
         self.assertIn("README", os.listdir(d))
         self.assertEqual(_SKILL.list_custom_skills(), [])
 
+    def _js(self, name):
+        with io.open(os.path.join(_ROOT, "js", name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_help_panel_label_per_node_family(self):
+        """导演台 / 无限时长 = 「📝 节点使用说明」；只有人物替换 / 视频编辑 = 「📝 提示词预设」。
+
+        短剧创作已按需求删除「节点使用说明」按钮（面板定义仍保留，标签与导演台一致），
+        所以只对它校验面板标签，不再要求按钮存在。"""
+        js = self._js("asset_manager.js")
+        self.assertIn('help: { label: "📝 节点使用说明" },', js)
+        self.assertIn('{ widget: "btn_help", label: "📝 节点使用说明", panel: "help" },', js)
+        # 面板定义与按钮定义里都不能再把 help 档叫「提示词预设」
+        self.assertNotIn('help: { label: "📝 提示词预设" }', js)
+        self.assertNotIn('{ widget: "btn_help", label: "📝 提示词预设"', js)
+        creator_js = self._js("short_drama_creator.js")
+        self.assertIn('help: { label: "📝 节点使用说明" },', creator_js)
+        self.assertNotIn('help: { label: "📝 提示词预设" }', creator_js)
+        swap_js = self._js("character_swap.js")
+        self.assertIn('{ label: "📝 提示词预设", panel: "help" }', swap_js)
+        self.assertNotIn('{ label: "📝 节点使用说明", panel: "help" }', swap_js)
+
+    def test_panel_title_is_per_node_type(self):
+        """弹窗标题不能只看 PANELS[...]：swap 节点的 help 面板标题必须是「📝 提示词预设」，
+        否则会出现「按钮叫提示词预设、点开标题写使用说明」。"""
+        for name, fallback in (("asset_manager.js", "短剧导演台Pro"),
+                               ("short_drama_creator.js", "短剧创作")):
+            js = self._js(name)
+            self.assertIn("const PANEL_LABELS = new Map();", js, name)
+            self.assertIn("export function registerPanelLabels(", js, name)
+            self.assertIn("function panelTitle(panelId, node) {", js, name)
+            # 标题必须走 panelTitle()，不能再直接读 PANELS[panelId].label
+            self.assertIn("const title = panelTitle(panelId, node) ||", js, name)
+            self.assertNotIn('const title = (PANELS[panelId] && PANELS[panelId].label)', js, name)
+        swap_js = self._js("character_swap.js")
+        self.assertIn('registerPanelLabels(t, { help: "📝 提示词预设" });', swap_js)
+        self.assertIn("registerPanelLabels", swap_js.split("from \"./asset_manager.js\"")[0])
+
     def test_video_edit_node_has_no_audio_port(self):
         """参考音频只有人物替换有端口；视频编辑全部素材走总线。"""
         edit = getattr(_MOD, "JZL_MiniMaxVideoEdit", None)

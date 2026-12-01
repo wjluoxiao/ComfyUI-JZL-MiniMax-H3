@@ -707,6 +707,31 @@
       "0": { "name": "System Prompt" }
     }
   },
+  "JZL_MiniMaxAssetManagerShortDramaCreator": {
+    "display_name": "JZL - 🤖 MiniMax-H3 Short Drama Creator",
+    "inputs": {
+      "run_mode": { "name": "Run Mode" },
+      "display_info": { "name": "Generation Info" },
+      "aspect_ratio": { "name": "Aspect Ratio" },
+      "megapixels": { "name": "Megapixels (MP)" },
+      "duration": { "name": "Seconds per Segment" },
+      "scale_factor": { "name": "Reference Scale" },
+      "upscale_scale": { "name": "Second-pass Latent Upscale" },
+      "video_count": { "name": "Segment Count (0=auto)" },
+      "story_style": { "name": "Story Style" },
+      "story_name": { "name": "Story Name" },
+      "internal_prompt": { "name": "Internal Prompt" },
+      "manager_settings": { "name": "Node Settings" },
+      "model": { "name": "Model" },
+      "clip": { "name": "CLIP" },
+      "vae": { "name": "Video VAE" },
+      "audio_vae": { "name": "Audio VAE" }
+    },
+    "outputs": {
+      "0": { "name": "Batch Videos" },
+      "1": { "name": "Processed Script" }
+    }
+  },
   "JZL_MiniMaxVideoViewer": {
     "display_name": "JZL - 🎬 Generated Video Viewer",
     "inputs": {

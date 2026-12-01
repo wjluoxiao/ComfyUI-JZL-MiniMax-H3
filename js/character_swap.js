@@ -16,7 +16,8 @@ import {
     OPTIONS, _jzlSmallBtn, bigBoxGrid, bindDomWidgetMaxHeight, checkboxControl, defaultSettings,
     el, ensureManagerStyle, field, jzlCalcResolution, jzlSplitOutPrefix, makeSectionTitle,
     numberControl, openModal, passwordControl, readWidgetValue, registerPanelOverride,
-    registerSettingsHook, registerSwapLikeType, renderAutoSave, renderPrefPanel, selectControl,
+    registerPanelLabels, registerSettingsHook, registerSwapLikeType, renderAutoSave,
+    renderPrefPanel, selectControl,
     setWidgetValue, stepperControl, textControl,
 } from "./asset_manager.js";
 
@@ -904,7 +905,7 @@ export function renderSwapPromptPanel(c, s, d, node) {
     const det = document.createElement("details");
     det.style.cssText = "margin:16px 0 8px;";
     const sum = document.createElement("summary");
-    sum.textContent = "📖 节点使用说明（点开）";
+    sum.textContent = "📖 使用说明（点开）";   // 别和左侧弹窗标题（📝 提示词预设）同名，免得又看混
     sum.style.cssText = "cursor:pointer;font-size:14px;font-weight:700;color:var(--jz-warn);";
     det.appendChild(sum);
     const body = el("div", "");
@@ -1425,6 +1426,9 @@ export function migrateSwapSettings(s) {
 // ══════════════════════════════════════════════════════════════════════════════
 for (const t of SWAP_NODE_TYPES) {
     registerSwapLikeType(t);                       // 共用函数据此判断「该按这套布局处理」
+    // 面板标题也要按节点类型改写：共用弹窗的 PANELS.help 是「📝 节点使用说明」（导演台用的），
+    // 而本节点的 help 面板是「📝 提示词预设」→ 不注册会出现「按钮叫提示词预设、弹窗标题却写使用说明」。
+    registerPanelLabels(t, { help: "📝 提示词预设" });
     registerPanelOverride(t, {                     // 弹窗里按面板 id 接管渲染
         // ⚠️ 回调签名固定是 (c, s, d, node)：buildModal 会传 4 个参数。
         //    写成 (c, s, node) 时 node 实际拿到的是 d（清单数据），节点对象就丢了。

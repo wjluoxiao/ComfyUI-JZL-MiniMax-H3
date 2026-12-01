@@ -1,0 +1,629 @@
+"""「JZL - 🤖 MiniMax-H3短剧创作」独立复刻完整性测试。
+
+该节点要求 JS/PY 文件与原「短剧导演台」完全独立：
+- nodes_short_drama_creator.py 不得 import nodes_asset_manager 的任何符号；
+- js/short_drama_creator.js 不得 import asset_manager.js；
+- 三处 node_id（类 schema / __init__.py 注册表 / 前端常量）必须一致；
+- 运行时（有 ComfyUI 环境时）schema 与资产池必须与原节点等价但互不影响。
+"""
+
+import ast
+import json
+import os
+import re
+import sys
+import unittest
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+
+NODE_ID = "JZL_MiniMaxAssetManagerShortDramaCreator"
+DISPLAY_NAME = "JZL - 🤖 MiniMax-H3短剧创作"
+PY_FILE = os.path.join(_ROOT, "nodes_short_drama_creator.py")
+JS_FILE = os.path.join(_ROOT, "js", "short_drama_creator.js")
+ORIGINAL_NODE_ID = "JZL_MiniMaxAssetManagerShortDrama"
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+class FileIndependenceTest(unittest.TestCase):
+    """静态检查：两份文件不依赖原实现。"""
+
+    def test_python_has_no_manager_imports(self):
+        tree = ast.parse(_read(PY_FILE))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotEqual(node.module, "nodes_asset_manager", node.lineno)
+                self.assertIsNone(
+                    next((a.name for a in node.names if "nodes_asset_manager" in a.name), None),
+                    node.lineno)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    self.assertNotIn("nodes_asset_manager", a.name)
+
+    def test_python_declares_own_node_only(self):
+        tree = ast.parse(_read(PY_FILE))
+        classes = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
+        self.assertEqual(classes, ["_QuietModelLoad", "_JzlQuietSelfLift", NODE_ID])
+
+    def test_js_imports_only_comfy_scripts(self):
+        src = _read(JS_FILE)
+        imports = re.findall(r'^import .*? from "([^"]+)";', src, re.M)
+        self.assertEqual(imports, ["../../scripts/app.js", "../../scripts/api.js"])
+        self.assertNotIn('from "./asset_manager.js"', src)
+        self.assertNotIn('from "./character_swap.js"', src)
+
+    def test_js_registers_single_extension_for_creator(self):
+        src = _read(JS_FILE)
+        self.assertEqual(src.count("app.registerExtension("), 1)
+        self.assertIn(f'const CREATOR_NODE_TYPE = "{NODE_ID}";', src)
+        self.assertIn('name: "JZL.MiniMaxShortDramaCreator"', src)
+        # 只 patch 短剧创作：原导演台/Mini/Max/无限时长节点仍由 asset_manager.js 负责
+        self.assertIn("if (nodeData?.name !== CREATOR_NODE_TYPE) return;", src)
+
+
+class BatchVideoAndCustomSigmasTest(unittest.TestCase):
+    """两处与「🎭 视频编辑」对齐的功能：批量视频输出、常规采样自定义 Sigmas。"""
+
+    def test_batch_video_output_before_script(self):
+        py = _read(PY_FILE)
+        self.assertIn('io.Video.Output("videos", display_name="批量视频", is_output_list=True', py)
+        self.assertLess(py.index('io.Video.Output("videos"'),
+                        py.index('io.String.Output("script"'))
+        # 返回值顺序与 schema 一致：videos 在前
+        self.assertIn("return io.NodeOutput(videos, prompt_input, ui=_ui_out)", py)
+        self.assertIn("from comfy_api.input_impl import VideoFromFile", py)
+
+    def test_first_pass_custom_sigmas(self):
+        py = _read(PY_FILE)
+        self.assertIn('if str(_sd.get("sigmas_mode") or "scheduler") == "custom":', py)
+        self.assertIn("return _sample_av_custom_sigmas(", py)
+        self.assertIn('"sigmas_mode": "scheduler",', py)
+
+    def test_ui_shows_first_pass_sigmas_mode(self):
+        js = _read(JS_FILE)
+        self.assertIn("const showFirstSigmas = isSwapPref || !!(node && node.type === CREATOR_NODE_TYPE);", js)
+        # 三处（模式单选 / 自定义Sigmas 输入 / 显隐联动）都改用新开关
+        self.assertEqual(js.count("if (showFirstSigmas) {"), 3)
+        self.assertIn('sigmas_mode: "scheduler",', js)
+
+
+class CreatorSkillDirTest(unittest.TestCase):
+    """短剧创作使用独立的 skill 目录与独立 loader/风格表，不与其它节点混用。"""
+
+    CREATOR_SKILLS = ("mode", "expand", "style")
+
+    def test_skill_dirs_exist_and_are_separate(self):
+        creator = os.path.join(_ROOT, "skills", "jzl_creator")
+        shared = os.path.join(_ROOT, "sheding", "skills")
+        self.assertNotEqual(os.path.normcase(os.path.abspath(creator)),
+                            os.path.normcase(os.path.abspath(shared)))
+        for kind in self.CREATOR_SKILLS:
+            self.assertTrue(os.path.isdir(os.path.join(creator, kind)), kind)
+        self.assertTrue(os.path.isdir(os.path.join(creator, "style", "en")))
+
+    def test_creator_python_uses_creator_loader(self):
+        py = _read(PY_FILE)
+        self.assertIn("from .sheding.skills_loader_creator import read_skill", py)
+        self.assertIn("from .sheding.skills_loader_creator import parse_mode_skill", py)
+        self.assertIn("from .sheding.story_styles_creator import STORY_STYLES", py)
+        self.assertIn("from .sheding.story_styles_creator import resolve_style as _rs", py)
+        self.assertNotIn("from .sheding.skills_loader import", py)
+        self.assertNotIn("from .sheding.story_styles import", py)
+
+    def test_creator_loader_points_at_creator_dirs(self):
+        sys.path.insert(0, _ROOT)
+        import sheding.skills_loader_creator as skc  # noqa: E402
+        root = skc.plugin_skills_root()
+        self.assertTrue(root.replace("\\", "/").endswith("skills/jzl_creator"), root)
+        kinds = {item["id"] for item in skc.list_skills("mode")}
+        self.assertTrue(kinds, "skills/jzl_creator/mode 下应有内置 skill")
+        # 自定义目录也必须是专属的（user/jzl_skills_creator，不是共享的 user/jzl_skills）
+        user_root = skc.user_skills_root().replace("\\", "/")
+        self.assertTrue(user_root.endswith("jzl_skills_creator"), user_root)
+        for item in skc.list_skills("mode"):
+            p = (item.get("path") or "").replace("\\", "/")
+            self.assertIn("jzl_creator/", p, p)
+
+    def test_ui_never_shows_shared_skill_dirs(self):
+        """前端提示的目录只能是「短剧创作」专属目录。"""
+        js = _read(JS_FILE)
+        # 共享目录写法（user/jzl_skills/ 或 skills/jzl/）不得出现在前端提示中
+        self.assertNotIn('"ComfyUI/user/jzl_skills/"', js)
+        self.assertNotIn("ComfyUI/user/jzl_skills/", js)
+        self.assertIn("ComfyUI/user/jzl_skills_creator", js)
+        self.assertIn("skills/jzl_creator", js)
+        self.assertIn("const CREATOR_USER_SKILL_ROOT", js)
+
+    def test_frontend_requests_creator_scope(self):
+        js = _read(JS_FILE)
+        for needle in (
+            "kind=${encodeURIComponent(kind)}&scope=creator",
+            'fd.append("scope", "creator")',
+            "/jzl/skills/read?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}&scope=creator",
+        ):
+            self.assertIn(needle, js)
+
+
+class GenModeAndPromptPresetTest(unittest.TestCase):
+    """生成模式（已取消切换，恒全自动）、提示词来源、LLM 三后端、视频保存目录。"""
+
+    def test_only_two_gen_modes(self):
+        py = _read(PY_FILE)
+        self.assertIn('RUN_MODE_PLAIN = ["全自动生成", "审查后生成"]', py)
+        self.assertIn('RUN_MODE_EMOJI = ["🤖 全自动生成", "🧐 审查后生成"]', py)
+        # 旧四模式 → 新两模式（旧工作流兼容）
+        self.assertIn('"仅提示词输出": "审查后生成"', py)
+        self.assertIn('"穿透生成模式": "全自动生成"', py)
+
+    def test_run_mode_forced_full_auto(self):
+        """界面已取消「生成模式」：后端恒按全自动执行，审查分支已删除。"""
+        py = _read(PY_FILE)
+        self.assertIn('gen_mode = "全自动生成"', py)
+        self.assertIn("已取消「生成模式」切换", py)
+        self.assertNotIn("review_only", py)
+        self.assertNotIn('block_execution="🧐 审查后生成', py)
+        # 旧值仍可解析（仅用于打印忽略提示），不影响执行
+        self.assertIn('"仅提示词输出": "审查后生成"', py)
+
+    def test_prompt_source_drives_passthrough(self):
+        py = _read(PY_FILE)
+        self.assertIn('prompt_source = _skill_cfg(manager)["prompt_source"]', py)
+        self.assertIn('passthrough = prompt_source == "主界面文本"', py)
+        self.assertIn('"prompt_source": "内置skill"', py)
+        # 严格对齐 / 自由模式由用户在「使用主界面文本」下选择；后端只在重拍分支强制 free
+        _rt = py.index("_retake_rel")
+        self.assertLess(_rt, py.index('manager["skills"]["passthrough_mode"] = "free"'))
+        self.assertNotIn('["passthrough_mode"] = "free"', py.split("_retake_rel")[0])
+        js = _read(JS_FILE)
+        self.assertIn('mk("strict", "严格对齐")', js)
+        self.assertIn('mk("free", "自由模式")', js)
+        self.assertIn('sk.passthrough_mode = val;', js)
+
+    def test_llm_three_backends(self):
+        py = _read(PY_FILE)
+        self.assertIn('if "clip" in v:', py)
+        self.assertIn('return {"api": "在线API", "clip": "本地CLIP", "llm": "本地LLM"}', py)
+        self.assertIn("def _llm_clip_generate(", py)
+        self.assertIn("comfy_extras.nodes_textgen import TextGenerateV2", py)
+        js = _read(JS_FILE)
+        for label in ('mkBackendCb("llm", "本地LLM")', 'mkBackendCb("clip", "本地CLIP")',
+                      'mkBackendCb("online", "在线API")'):
+            self.assertIn(label, js)
+
+    def test_save_dir_from_story_name(self):
+        py = _read(PY_FILE)
+        self.assertIn('DEFAULT_SAVE_DIR = "视频/MiniMax短剧"', py)
+        self.assertIn("def _creator_save_dir(raw):", py)
+        js = _read(JS_FILE)
+        self.assertIn('const DEF_DIR = "视频/MiniMax短剧";', js)
+        self.assertIn('c.append(field("视频保存目录", dirInp));', js)
+
+    def test_prompt_preset_panel_wiring(self):
+        js = _read(JS_FILE)
+        self.assertIn('prompt_preset: { label: "📝 提示词预设" }', js)
+        self.assertIn('case "prompt_preset": renderPromptPresetPanel(panelBox, settings, d, node); break;', js)
+        panel = js[js.index("function renderPromptPresetPanel"):]
+        panel = panel[:panel.index("\nfunction ")]
+        for needle in ('makeSectionTitle("提示词来源")',
+                       'mkSrc("主界面文本", "使用主界面文本")',
+                       'mkSrc("内置skill", "内置skill 生成")',
+                       'mkSrc("定义skill", "自定义skill 生成")',
+                       'makeSectionTitle("镜头参数预设")',
+                       'try { renderPreferenceSettingsPanel(c, s); } catch (_) {}'):
+            self.assertIn(needle, panel, needle)
+        # 「故事扩写设置」已整体删除
+        self.assertNotIn('makeSectionTitle("故事扩写设置")', panel)
+        # 镜头参数预设始终展开（不是 <details> 折叠）
+        self.assertNotIn("createElement(\"details\")", panel)
+        # 提示词增强已删除
+        self.assertNotIn('makeSectionTitle("提示词增强")', panel)
+        self.assertNotIn('field("拆解后增强"', panel)
+
+    def test_gen_mode_chips_removed(self):
+        """原「全自动/审查后」两个可选 chip 已整体移除。"""
+        js = _read(JS_FILE)
+        vp = js[js.index("function renderVideoParamsPanel"):]
+        vp = vp[:vp.index("\n}\n")]
+        self.assertNotIn("jzlChoiceChip", vp)
+
+    def test_preference_settings_use_dropdowns(self):
+        """镜头参数预设：每个分类是一行「分类名 + 下拉菜单」。"""
+        js = _read(JS_FILE)
+        pref = js[js.index("function renderPreferenceSettingsPanel"):]
+        pref = pref[:pref.index("\n}\n")]
+        self.assertNotIn("bigBoxGrid(", pref)
+        self.assertIn('field(label, selectControl(options, cur, v => { p[key] = v; }))', pref)
+        # 8 个分类里删掉「创作要求 / 详细描述字数 / 自定义镜头语言」，只剩 5 个
+        for key in ("shot_size", "angle_view", "camera_move", "cut_rhythm",
+                    "transition", "music_style"):
+            self.assertIn(f'"{key}"', pref, key)
+        for gone in ("creative_req", "detail_length", "自定义镜头语言", "创作要求", "详细描述字数"):
+            self.assertNotIn(gone, pref, gone)
+
+    def test_skill_picker_replicates_video_edit_ui(self):
+        """提示词来源的 skill 选择器：下拉 + 📋复制skill内容 + 🔄刷新 + 📥导入Skill文件 + 说明/文档路径。"""
+        js = _read(JS_FILE)
+        panel = js[js.index("function renderPromptPresetPanel"):]
+        panel = panel[:panel.index("\nfunction ")]
+        for needle in ('"📋 复制skill内容"', '"🔄 刷新"', '"📥 导入Skill文件"',
+                       '`文档路径：${',
+                       'fixedDesc: "当前为自定义skill！"', 'mkSkillPicker({ label: "内置 skill"',
+                       'mkSkillPicker({ label: "自定义 skill"'):
+            self.assertIn(needle, panel, needle)
+        # 说明只保留「文档路径」一行，不再有操作指引长文案
+        self.assertNotIn("直接把 .md / .txt 丢进这个文件夹", panel)
+        self.assertNotIn("无需重启", panel)
+        # 内置 skill 选择会真正传给后端（builtin:<文件名>）
+        py = _read(PY_FILE)
+        self.assertIn('print(f"[JZL-{tag}] 🎯 使用', py)
+        # 未选文件时必须用专属默认 skill（不回落到共享目录）
+        self.assertIn('_sid = default_skill_id("mode")', py)
+
+    def test_prompt_source_has_no_story_style(self):
+        """提示词来源：内置/自定义 skill 区块不再带「故事风格」选项。"""
+        js = _read(JS_FILE)
+        panel = js[js.index("function renderPromptPresetPanel"):]
+        panel = panel[:panel.index("\nfunction ")]
+        self.assertNotIn('"故事风格"', panel)
+        self.assertNotIn("故事风格 skill（可选", panel)
+        self.assertNotIn('skillSelector("style"', panel)
+
+    def test_gen_mode_selector_removed(self):
+        """🎨 视频参数设置 不再有「生成模式」切换（恒为全自动）。"""
+        js = _read(JS_FILE)
+        vp = js[js.index("function renderVideoParamsPanel"):]
+        vp = vp[:vp.index("\n}\n")]
+        self.assertNotIn('makeSectionTitle("生成模式")', vp)
+        self.assertNotIn('field("生成模式"', vp)
+        self.assertNotIn("RUN_MODE_TIPS", js)
+        # 语义修正仍留在视频参数设置
+        self.assertIn("renderSemanticSection(c, s, d);", vp)
+        # 原「运行参数设置」面板已删除
+        self.assertNotIn("renderGenSettingsPanel", js)
+        self.assertNotIn('gen_settings: { label:', js)
+        # 语义修正实现里仍保留开关与适配器
+        sem = js[js.index("function renderSemanticSection"):]
+        sem = sem[:sem.index("\n}\n")]
+        self.assertIn('makeSectionTitle("语义修正")', sem)
+
+    def test_llm_config_panel_removed_items(self):
+        js = _read(JS_FILE)
+        lp = js[js.index("function renderPromptPanel"):]
+        lp = lp[:lp.index("\n}\n")]
+        for gone in ('makeSectionTitle("输出语言")', 'makeSectionTitle("提示词增强")',
+                     'makeSectionTitle("故事扩写设置")'):
+            self.assertNotIn(gone, lp, gone)
+
+    def test_llm_test_button_and_preview_panel(self):
+        """「提示词生成」+「预览提示词」在 📝 提示词预设（镜头参数预设之前）。"""
+        js = _read(JS_FILE)
+        pres = js[js.index("function renderPromptPresetPanel"):]
+        pres = pres[:pres.index("\nfunction ")]
+        self.assertIn('makeSectionTitle("提示词生成")', pres)
+        self.assertIn('"提示词生成"', pres)
+        self.assertIn('/jzl/creator_prompt_generate', pres)
+        self.assertIn('makeSectionTitle("预览提示词")', pres)
+        self.assertIn("previewBox.readOnly = true;", pres)
+        # 顺序：提示词生成 → 预览提示词 → 镜头参数预设
+        order = ['makeSectionTitle("提示词生成")',
+                 'makeSectionTitle("预览提示词")', 'makeSectionTitle("镜头参数预设")']
+        idx = [pres.index(x) for x in order]
+        self.assertEqual(idx, sorted(idx), idx)
+        # 旧的「测试大语言模型」名称与固定测试文案已移除
+        self.assertNotIn("测试大语言模型", pres)
+        self.assertNotIn("帮我生成一段200字", pres)
+        self.assertIn("jzl_creator_prompt", js)
+        self.assertIn("const apiCfg = p.api || (p.api = {});", js)
+        self.assertNotIn("const api = p.api", js)
+        # 大语言模型配置里不再有这两块
+        lp = js[js.index("function renderPromptPanel"):]
+        lp = lp[:lp.index("\nfunction ")]
+        for gone in ('makeSectionTitle("提示词生成")', 'makeSectionTitle("预览提示词")',
+                     '"/jzl/creator_prompt_generate"'):
+            self.assertNotIn(gone, lp, gone)
+
+    def test_prompt_generate_uses_skill(self):
+        """后端「提示词生成」必须按「提示词来源」走 skill（主界面文本 = 原样返回）。"""
+        py = _read(PY_FILE)
+        self.assertIn("def _preview_generate_prompt(", py)
+        self.assertIn('if source == "主界面文本":', py)
+        self.assertIn("_resolve_mode_skill(manager, tag=\"提示词生成\"", py)
+        init = _read(os.path.join(_ROOT, "__init__.py"))
+        self.assertIn('@PromptServer.instance.routes.post("/jzl/creator_prompt_generate")', init)
+        self.assertIn("_preview_generate_prompt(cfg, prompt_text, story_style, duration, prompt_lang)", init)
+        # 按钮高度与其它控件统一（30px）
+        js = _read(JS_FILE)
+        self.assertIn('height:30px;padding:0 16px;', js)
+
+    def test_seed_and_inference_inside_local_llm(self):
+        """随机种子 / 指令推理 属于「本地 LLM 模型」区块（本地CLIP / 在线API 不显示）。"""
+        js = _read(JS_FILE)
+        lp = js[js.index("function renderPromptPanel"):]
+        lp = lp[:lp.index("\nfunction ")]
+        lb = lp.index("const localBox = el(")
+        clip = lp.index("const clipBox = el(")
+        seg = lp[lb:clip]
+        self.assertIn('localBox.append(makeSectionTitle("随机种子"));', seg)
+        self.assertIn("localBox.append(seedControlRow(p));", seg)
+        self.assertIn('localBox.append(makeSectionTitle("指令推理"));', seg)
+        self.assertIn('localBox.append(field("推理模式"', seg)
+        # 不能再挂在 c 上（否则切到本地CLIP/在线API也会显示）
+        after = lp[clip:]
+        self.assertNotIn('c.append(makeSectionTitle("随机种子"))', after)
+        self.assertNotIn('c.append(makeSectionTitle("指令推理"))', after)
+
+    def test_local_llm_params_collapsed_clip_flat(self):
+        """本地LLM（n_ctx…mirostat）折叠；本地CLIP 的采样参数保持平铺（不折叠）。"""
+        js = _read(JS_FILE)
+        lp = js[js.index("function renderPromptPanel"):]
+        lp = lp[:lp.index("\nfunction ")]
+        # 本地 LLM：折叠区间 = 推理后端之后 / GPU 设备之前
+        a = lp.index('field("推理后端"')
+        b = lp.index('const detLLM = document.createElement("details");')
+        c = lp.index('field("GPU 设备（本地 LLM）"')
+        self.assertLess(a, b)
+        self.assertLess(b, c)
+        self.assertIn('sumLLM.textContent = "⚙️ 高级参数', lp[b:c])
+        self.assertNotIn('localBox.append(field("上下文长度 n_ctx"', lp)
+        self.assertIn('advLLM.append(field("上下文长度 n_ctx"', lp)
+        # 本地 CLIP：不折叠（直接挂在 clipBox 上，没有任何 details 容器）
+        clip_seg = lp[c:]
+        self.assertIn('clipBox.append(field("temperature"', clip_seg)
+        self.assertIn('clipBox.append(field("seed"', clip_seg)
+        for gone in ("advCLIP", "detCLIP", "sumCLIP"):
+            self.assertNotIn(gone, clip_seg, gone)
+
+    def test_llm_test_endpoint_and_prompt_ui(self):
+        py = _read(PY_FILE)
+        self.assertIn('_ui_out["jzl_creator_prompt"] = [prompt_input or ""]', py)
+        init = _read(os.path.join(_ROOT, "__init__.py"))
+        self.assertIn('@PromptServer.instance.routes.post("/jzl/creator_llm_test")', init)
+        self.assertIn("帮我生成一段200字的提示词，展示大写字母JZL悬浮在空中闪着金色光芒。", init)
+        self.assertIn("from .nodes_short_drama_creator import _llm_chat, _llm_backend_label, _parse_node_manager_settings", init)
+        self.assertIn("run_in_executor(None, _run)", init)
+
+    def test_video_manager_lists_save_dir_directly(self):
+        """🎬 生成视频管理：没有「📥 加载视频」目录浏览，直接列出「视频保存目录」里的视频。"""
+        js = _read(JS_FILE)
+        self.assertNotIn('"📥 加载视频"', js)
+        self.assertNotIn('"⬆ 上一层"', js)
+        self.assertNotIn('"📂 进入"', js)
+        self.assertIn("/jzl/creator_videos?dir=", js)
+        # 目录 = 保存目录的文件夹部分，按文件名前缀过滤
+        self.assertIn("const shown = jzlSplitOutPrefix(String(readWidgetValue(dirW) ?? \"\") || DEF_DIR);", js)
+        self.assertIn('String(v.name || "").startsWith(pre)', js)
+        # 宫格：3 列 + 正方形预览（宽度是原 6 列的两倍）；长边填满、短边补黑
+        self.assertIn("grid-template-columns:repeat(3,minmax(0,1fr))", js)
+        self.assertIn("aspect-ratio:1/1", js)
+        self.assertIn("object-fit:contain;display:block;background:#000;", js)
+        init = _read(os.path.join(_ROOT, "__init__.py"))
+        self.assertIn('@PromptServer.instance.routes.get("/jzl/creator_videos")', init)
+
+    def test_swap_nodes_list_save_dir_directly(self):
+        """🎭 人物替换 / 视频编辑 的「🎬 生成视频管理」同样直接列出保存目录（无目录浏览）。"""
+        am = _read(os.path.join(_ROOT, "js", "asset_manager.js"))
+        self.assertIn("function renderOutputVideoBrowser(c, startRel, namePrefix)", am)
+        self.assertIn("/jzl/output_videos?dir=", am)
+        line = [ln for ln in am.splitlines() if "function renderOutputVideoBrowser" in ln][0]
+        seg = am[am.index(line):]
+        seg = seg[:seg.index("\n}\n")]
+        self.assertNotIn('"⬆ 上一层"', seg)
+        self.assertNotIn('"📂 进入"', seg)
+        self.assertNotIn('"📥 加载视频"', seg)
+        self.assertIn("return loadDir;", seg)
+        # 人物替换分支：调用浏览器并把刷新函数接上，然后提前 return（不再用「故事下拉」）
+        start = am.index("function renderVideoManagerPanel")
+        call = am[start:am.index("// ── 保存模式", start)]
+        self.assertIn("refresh = renderOutputVideoBrowser(c, shown.dir, shown.name);", call)
+        self.assertIn("return;", call)
+        # 后端同时注册两个路径（同一实现）
+        init = _read(os.path.join(_ROOT, "__init__.py"))
+        self.assertIn('@PromptServer.instance.routes.get("/jzl/output_videos")', init)
+
+    def test_sample_mode_chips_inline_without_notes(self):
+        """采样解码设置：常规采样 / SelfLift采样 同一排，且不再带后缀说明。"""
+        js = _read(JS_FILE)
+        panel = js[js.index("function renderPrefPanel"):]
+        panel = panel[:panel.index("\nfunction ")]
+        self.assertIn('mkModeCb("常规采样", "常规采样");', panel)
+        self.assertIn('mkModeCb("SelfLift采样", "SelfLift采样");', panel)
+        self.assertIn("flex-wrap:nowrap;", panel)
+        self.assertNotIn("常规采样：K采样器", panel)
+        self.assertNotIn("SelfLift采样：低分辨率前缀", panel)
+
+    def test_video_manager_has_no_save_mode_options(self):
+        """🎬 生成视频管理：不再有「保存模式」选项（恒为分段保存）。"""
+        js = _read(JS_FILE)
+        panel = js[js.index("function renderVideoManagerPanel"):]
+        panel = panel[:panel.index("\nfunction ")]
+        for gone in ('"保存模式"', "拼接保存后删除分段视频", "const save = settings.save;"):
+            self.assertNotIn(gone, panel, gone)
+
+    def test_reshoot_removed_from_node_surface(self):
+        """主界面「🔄 重拍模式」已删除（整套折叠区/运行拦截/锁定逻辑一并移除）。"""
+        js = _read(JS_FILE)
+        for gone in ("createReshootSection", "openReshootShotEditor", "extractShots",
+                     "__reshootState", "__reshootBuildRunPatch", "jzlApplyShotBodies"):
+            self.assertNotIn(gone, js, gone)
+
+    def test_no_missing_helpers_after_reshoot_removal(self):
+        """前端不得引用未定义函数（删除重拍板块时曾误删 loadManager/loadLists/archiveAssets）。"""
+        import re
+
+        def defs(src):
+            d = set(re.findall(r"^(?:export )?(?:async )?function (\w+)", src, re.M))
+            d |= set(re.findall(r"^(?:export )?(?:const|let|var) (\w+)\s*=", src, re.M))
+            return d
+
+        cr = _read(JS_FILE)
+        am = _read(os.path.join(_ROOT, "js", "asset_manager.js"))
+        missing_used = [n for n in (defs(am) - defs(cr)) if re.search(r"\b%s\s*\(" % re.escape(n), cr)]
+        allowed = {"createReshootSection", "openReshootShotEditor", "extractShots",
+                   "jzlApplyShotBodies", "renderGenSettingsPanel", "renderOutputVideoBrowser",
+                   "RESHOOT_ENDPOINT", "RUN_MODE_TIPS"}
+        self.assertEqual([n for n in missing_used if n not in allowed], [])
+        for needed in ("loadManager", "loadLists", "archiveAssets", "settingsHookOf"):
+            self.assertIn(needed, defs(cr), needed)
+
+    def test_retake_mode_in_video_manager(self):
+        """🎬 生成视频管理 → 四个等宽按钮：刷新目录 / 分段重新生成 / 修改提示词 / 重新生成本段。"""
+        js = _read(JS_FILE)
+        panel = js[js.index("function renderVideoManagerPanel"):]
+        panel = panel[:panel.index("\nfunction ")]
+        for needle in ('"分段重新生成"', "/jzl/creator_segment_prompt",
+                       'cfg.skills.prompt_source = "主界面文本";',
+                       'cfg.skills.passthrough_mode = "free";',
+                       'setWidgetValue(wTarget, video.rel);'):
+            self.assertIn(needle, panel, needle)
+        # 四个按钮同排等宽铺满、高度 30px
+        self.assertIn('const btnRow = el("div", "display:flex;align-items:stretch;gap:8px;', panel)
+        self.assertIn("flex:1 1 0;min-width:0;height:30px;", panel)
+        self.assertIn("btnRow.append(btnRefreshDir, btnRetakeMode, btnEditPrompt, btnRetakeSeg);", panel)
+        # 刷新目录 / 修改提示词 / 重新生成本段 带表情
+        self.assertIn('"🔄 刷新目录"', panel)
+        self.assertIn('"📝 修改提示词"', panel)
+        self.assertIn('"🔁 重新生成本段"', panel)
+        self.assertIn('btnRetakeMode.append(modeCb, el("span", "", "分段重新生成"));', panel)
+        # 选中后「修改提示词 / 重新生成本段」与「刷新目录」同款 primary 蓝色；未选中置灰
+        self.assertIn('b.style.background = enabled ? "var(--jz-btn-primary)"', panel)
+        self.assertIn("paintAction(btnEditPrompt, !!one);", panel)
+        self.assertIn("paintAction(btnRetakeSeg, !!one);", panel)
+        # 勾选后勾选框变黑（避免橙底橙框）
+        self.assertIn('modeCb.style.accentColor = retakeOn ? "#111111" : "#f59e0b";', panel)
+        # 未选中视频时「修改提示词 / 重新生成本段」置灰
+        self.assertIn("paintAction(btnEditPrompt, !!one);", panel)
+        self.assertIn("paintAction(btnRetakeSeg, !!one);", panel)
+        # 一次只能选一个分段：选中前先清空
+        self.assertIn("picked.clear();          // 分段重新生成模式下一次只能选一个分段", panel)
+        self.assertIn('card.setAttribute("data-jzl-rel", v.rel);', panel)
+        py = _read(PY_FILE)
+        # 每段落盘后写同名 .txt
+        self.assertIn("_write_segment_prompt_txt(_sp, raw or h3)", py)
+        self.assertIn("def _write_segment_prompt_txt(", py)
+        self.assertIn("def _next_retake_filename(", py)
+        # 重拍参数 + 执行分支
+        self.assertIn('io.String.Input("retake_target"', py)
+        self.assertIn('retake_target="",', py)
+        self.assertIn("_retake_rel = str(retake_target or \"\")", py)
+        self.assertIn("if _retake_rel:", py)
+        init = _read(os.path.join(_ROOT, "__init__.py"))
+        self.assertIn('@PromptServer.instance.routes.get("/jzl/creator_segment_prompt")', init)
+        self.assertIn('@PromptServer.instance.routes.post("/jzl/creator_segment_prompt")', init)
+        self.assertIn('"txt": os.path.isfile(txt)', init)
+
+class PromptActionButtonsTest(unittest.TestCase):
+    """删除「常用提示词元素 / 节点使用说明」，把「参考元素切换」变成提示词行的文字小按钮。"""
+
+    def test_prompt_box_uses_text_cursor(self):
+        """提示词输入框必须是文本光标（不能被节点容器的小手覆盖）。"""
+        js = _read(JS_FILE)
+        self.assertIn("cursor:text;", js)
+        self.assertIn('promptBox.classList.add("jzl-prompt-box");', js)
+        self.assertIn('editor.classList.add("jzl-prompt-box");', js)
+        self.assertIn('".jzl-prompt-box,.jzl-prompt-box *{cursor:text !important;}"', js)
+
+    def test_button_bar_no_longer_has_removed_buttons(self):
+        js = _read(JS_FILE)
+        start = js.index("// 🎬 短剧创作：第一排 2 个")
+        block = js[start:js.index(".filter(Boolean)", start)]
+        for gone in ("btn_elements", "btn_help", "btn_align", "btn_preference", "btn_gen_settings"):
+            self.assertNotIn(gone, block, gone)
+        for kept in ("btn_video_params", "btn_prompt_preset", "btn_assets", "btn_prompt",
+                     "btn_pref", "btn_video_manager"):
+            self.assertIn(kept, block, kept)
+        # 第一排 = 视频参数设置 + 提示词预设
+        self.assertLess(block.index("btn_video_params"), block.index("btn_prompt_preset"))
+        self.assertLess(block.index("btn_prompt_preset"), block.index("btn_assets"))
+
+    def test_prompt_row_has_three_text_buttons(self):
+        js = _read(JS_FILE)
+        self.assertIn('mkPromptBtn("显示切换"', js)
+        self.assertIn('mkPromptBtn("复制文本"', js)
+        self.assertIn('mkPromptBtn("放大编辑"', js)
+        self.assertIn("pActions.append(pAlign, pCopy, pZoom);", js)
+        self.assertIn("pAlign.addEventListener(\"click\", (e) => { e.stopPropagation(); toggleAlignPrompt(self); });", js)
+        self.assertIn("self.__btnAlign = pAlign;", js)
+
+
+class RegistrationTest(unittest.TestCase):
+    """node_id 在三处一致，且中英文 locale 都有条目。"""
+
+    def test_node_id_matches_everywhere(self):
+        py_src = _read(PY_FILE)
+        self.assertIn(f'node_id="{NODE_ID}"', py_src)
+        self.assertIn(f'display_name="{DISPLAY_NAME}"', py_src)
+        self.assertIn(f'class {NODE_ID}(io.ComfyNode):', py_src)
+
+        init_src = _read(os.path.join(_ROOT, "__init__.py"))
+        self.assertIn(f'(".nodes_short_drama_creator", ("{NODE_ID}",))', init_src)
+        self.assertIn(f'("{NODE_ID}", "{DISPLAY_NAME}")', init_src)
+
+    def test_locales_have_entry(self):
+        for lang in ("zh", "en"):
+            path = os.path.join(_ROOT, "locales", lang, "nodeDefs.json")
+            data = json.loads(_read(path))
+            self.assertIn(NODE_ID, data, lang)
+        zh = json.loads(_read(os.path.join(_ROOT, "locales", "zh", "nodeDefs.json")))
+        self.assertEqual(zh[NODE_ID]["display_name"], DISPLAY_NAME)
+
+
+# ── 运行时校验（需要 ComfyUI 环境，没有则跳过，与其它测试一致）────────────────
+def _load_mods():
+    try:
+        sys.path.insert(0, r"Z:\AI_work\ComfyUI")
+        import folder_paths  # noqa: F401
+    except Exception:
+        return None, None
+    import importlib
+    import types
+    if "jzlcreator" not in sys.modules:
+        pkg = types.ModuleType("jzlcreator")
+        pkg.__path__ = [_ROOT]
+        sys.modules["jzlcreator"] = pkg
+    try:
+        new_mod = importlib.import_module("jzlcreator.nodes_short_drama_creator")
+        old_mod = importlib.import_module("jzlcreator.nodes_asset_manager")
+        return new_mod, old_mod
+    except Exception:
+        return None, None
+
+
+_NEW, _OLD = _load_mods()
+
+
+@unittest.skipIf(_NEW is None or _OLD is None, "需要 ComfyUI 环境才能加载节点模块")
+class SchemaAndPoolTest(unittest.TestCase):
+    """schema 与原节点等价；资产池/配置文件与原节点隔离。"""
+
+    def test_schema_matches_original(self):
+        new_schema = _NEW.JZL_MiniMaxAssetManagerShortDramaCreator.define_schema()
+        old_schema = _OLD.JZL_MiniMaxAssetManagerShortDrama.define_schema()
+        self.assertEqual(new_schema["node_id"], NODE_ID)
+        self.assertEqual(new_schema["display_name"], DISPLAY_NAME)
+        self.assertEqual(old_schema["node_id"], ORIGINAL_NODE_ID)
+        self.assertEqual([i["name"] for i in new_schema["inputs"]],
+                         [i["name"] for i in old_schema["inputs"]])
+        # 输出有意不同：短剧创作多一个「批量视频」（放在「已处理剧本」上面）
+        self.assertEqual([o["name"] for o in new_schema["outputs"]], ["videos", "script"])
+        self.assertEqual([o["name"] for o in old_schema["outputs"]], ["script"])
+        self.assertTrue(new_schema["outputs"][0].get("is_output_list"))
+        self.assertEqual(bool(new_schema.get("is_output_node")),
+                         bool(old_schema.get("is_output_node")))
+
+    def test_asset_pool_is_isolated(self):
+        self.assertIsNot(_NEW.JZL_ASSET_POOL, _OLD.JZL_ASSET_POOL)
+        _NEW.JZL_ASSET_POOL["图片1角色兔子"] = {"kind": "image", "data": "new"}
+        self.addCleanup(_NEW.JZL_ASSET_POOL.pop, "图片1角色兔子", None)
+        self.assertEqual(_NEW._get_from_pool("图片1角色兔子", kind="image"), "new")
+        self.assertIsNone(_OLD.JZL_ASSET_POOL.get("图片1角色兔子"))
+
+    def test_manager_config_file_is_separate(self):
+        self.assertNotEqual(_NEW._manager_settings_file(), _OLD._manager_settings_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

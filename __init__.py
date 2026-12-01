@@ -104,6 +104,8 @@ _JZL_IMPORT_GROUPS = (
                                   "_read_asset_settings", "_write_asset_settings",
                                   "_read_manager_settings", "_write_manager_settings",
                                   "_resolve_asset_path", "_safe_story_name", "_load_last_script")),
+        # 🎬 短剧创作：从「短剧导演台」独立复刻（自带全部底层实现，与 nodes_asset_manager 零耦合）
+        (".nodes_short_drama_creator", ("JZL_MiniMaxAssetManagerShortDramaCreator",)),
         (".nodes_character_swap", ("JZL_MiniMaxCharacterSwap", "JZL_MiniMaxVideoEdit")),
     )),
     ("音乐", False, (
@@ -286,6 +288,7 @@ _JZL_NODE_TABLE = (
     ("JZL_MiniMaxCharacterSwap", "JZL - 🎭 MiniMax-H3人物替换"),
     ("JZL_MiniMaxVideoEdit", "JZL - 🎭 MiniMax-H3视频编辑"),
     ("JZL_MiniMaxAssetManagerShortDrama", "JZL - 🤖 MiniMax-H3短剧导演台"),
+    ("JZL_MiniMaxAssetManagerShortDramaCreator", "JZL - 🤖 MiniMax-H3短剧创作"),
     ("JZL_MiniMaxAssetManagerMini", "JZL - 🤖 MiniMax-H3短剧导演台Mini"),
     ("JZL_MiniMaxVideoSaveDistributor", "JZL - 💾 视频保存分配"),
     ("JZL_MiniMaxVideoViewer", "JZL - 🎬 生成视频查看器"),
@@ -709,6 +712,122 @@ async def jzl_story_latest_script(request):
     return web.json_response({"ok": True, "story": safe, "script": script, "batch": _batch_no, "file": picked, "source": source})
 
 
+@PromptServer.instance.routes.get("/jzl/creator_videos")
+@PromptServer.instance.routes.get("/jzl/output_videos")
+async def jzl_creator_videos(request):
+    """🎬 「生成视频管理 → 📥 加载视频」：列出 output 下任意目录的 mp4 + 子文件夹（支持上/下一层）。
+
+    短剧创作走 /jzl/creator_videos，人物替换 / 视频编辑走 /jzl/output_videos（同一实现）。
+    最上级 = ComfyUI/output（dir 为空即 output 根，不会再往上走）。
+
+    参数：dir = 相对 output 的目录（空 = output 根）；video = 视频名前缀（可选，用于只看本批）。
+    返回：rel（当前相对路径）/ parent（上一层，"" 表示已在根）/ subdirs / videos。
+    """
+    try:
+        import folder_paths
+        out_root = os.path.realpath(os.path.abspath(folder_paths.get_output_directory()))
+        sub = str(request.query.get("dir") or "").replace("\\", "/").strip().strip("/")
+        cur = os.path.realpath(os.path.join(out_root, sub)) if sub else out_root
+        if cur != out_root and not cur.startswith(out_root + os.sep):
+            return web.json_response({"ok": False, "error": "目录越界"}, status=400)
+        if not os.path.isdir(cur):
+            return web.json_response({"ok": False, "error": "目录不存在", "rel": sub,
+                                      "parent": "", "subdirs": [], "videos": []})
+        want = str(request.query.get("video") or "").strip()
+        subdirs, videos = [], []
+        for name in sorted(os.listdir(cur), key=lambda s: s.lower()):
+            fp = os.path.join(cur, name)
+            if os.path.isdir(fp):
+                relp = os.path.relpath(fp, out_root).replace("\\", "/")
+                subdirs.append({"name": name, "rel": relp})
+                continue
+            if not name.lower().endswith(".mp4"):
+                continue
+            if want and not name.startswith(want):
+                continue
+            try:
+                mtime = os.path.getmtime(fp)
+                size = os.path.getsize(fp)
+            except Exception:
+                mtime, size = 0, 0
+            txt = os.path.splitext(fp)[0] + ".txt"
+            videos.append({"name": name, "path": fp, "mtime": mtime, "size": size,
+                           "txt": os.path.isfile(txt), "txt_path": txt if os.path.isfile(txt) else ""})
+        videos.sort(key=lambda v: v["mtime"], reverse=True)
+        rel = os.path.relpath(cur, out_root).replace("\\", "/")
+        rel = "" if rel == "." else rel
+        parent = ""
+        if rel:
+            parent = os.path.relpath(os.path.dirname(cur), out_root).replace("\\", "/")
+            parent = "" if parent == "." else parent
+        return web.json_response({"ok": True, "rel": rel, "parent": parent,
+                                  "subdirs": subdirs, "videos": videos})
+    except Exception as exc:
+        return web.json_response({"ok": False, "error": f"视频列表失败：{exc}"}, status=500)
+
+
+@PromptServer.instance.routes.get("/jzl/creator_segment_prompt")
+async def jzl_creator_segment_prompt_get(request):
+    """🔄 重拍模式 →「修改提示词」：读取分段视频的同名 .txt 提示词。
+
+    参数：path = mp4 的绝对路径（来自视频列表）。返回 text（去掉 [SHOT_START]/[SHOT_END] 外壳的正文）与 txt 路径。
+    """
+    try:
+        import folder_paths
+        out_root = os.path.realpath(os.path.abspath(folder_paths.get_output_directory()))
+        path = (request.query.get("path") or "").strip()
+        if not path:
+            return web.json_response({"ok": False, "error": "缺少 path"}, status=400)
+        mp4 = os.path.realpath(os.path.abspath(path))
+        if not mp4.startswith(out_root + os.sep):
+            return web.json_response({"ok": False, "error": "路径越界"}, status=400)
+        if not mp4.lower().endswith(".mp4"):
+            return web.json_response({"ok": False, "error": "只支持 .mp4"}, status=400)
+        txt = os.path.splitext(mp4)[0] + ".txt"
+        if not os.path.isfile(txt):
+            return web.json_response({"ok": False, "error": "该视频没有配套提示词（同名 .txt 不存在）",
+                                      "txt": txt}, status=404)
+        with open(txt, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+        body = raw.strip()
+        m = re.search(r'\[SHOT_START\]([\s\S]*?)\[SHOT_END\]', body)
+        if m:
+            body = m.group(1).strip()
+        return web.json_response({"ok": True, "text": body, "txt": txt, "video": mp4})
+    except Exception as exc:
+        return web.json_response({"ok": False, "error": f"读取提示词失败：{exc}"}, status=500)
+
+
+@PromptServer.instance.routes.post("/jzl/creator_segment_prompt")
+async def jzl_creator_segment_prompt_post(request):
+    """🔄 重拍模式 →「修改提示词」：把编辑后的提示词覆盖写回同名 .txt。
+
+    参数 JSON：path = mp4 绝对路径，text = 新的提示词正文（自动补 [SHOT_START]/[SHOT_END] 外壳）。
+    """
+    try:
+        import folder_paths
+        out_root = os.path.realpath(os.path.abspath(folder_paths.get_output_directory()))
+        data = await request.json()
+        path = str((data or {}).get("path") or "").strip()
+        text = str((data or {}).get("text") or "")
+        if not path:
+            return web.json_response({"ok": False, "error": "缺少 path"}, status=400)
+        mp4 = os.path.realpath(os.path.abspath(path))
+        if not mp4.startswith(out_root + os.sep):
+            return web.json_response({"ok": False, "error": "路径越界"}, status=400)
+        if not mp4.lower().endswith(".mp4"):
+            return web.json_response({"ok": False, "error": "只支持 .mp4"}, status=400)
+        txt = os.path.splitext(mp4)[0] + ".txt"
+        body = text.strip()
+        payload = (f"[SHOT_START]\n{body}\n[SHOT_END]\n" if body else "")
+        os.makedirs(os.path.dirname(txt), exist_ok=True)
+        with open(txt, "w", encoding="utf-8", newline="\n") as f:
+            f.write(payload)
+        return web.json_response({"ok": True, "txt": txt, "bytes": len(payload.encode("utf-8"))})
+    except Exception as exc:
+        return web.json_response({"ok": False, "error": f"保存提示词失败：{exc}"}, status=500)
+
+
 @PromptServer.instance.routes.get("/jzl/video_thumb")
 async def jzl_video_thumb(request):
     """生成视频管理缩略图：用 ffmpeg 抽 mp4 首帧返回 JPEG（供多宫格展示）。"""
@@ -744,8 +863,12 @@ async def jzl_manager_get(request):
         from .llama_backend import chat_handlers as _ch
         from .nodes_asset_manager import _list_models, _selflift_upscaler_options, _semantic_bridge_adapters
         # 与 schema 下拉同源：优先 sheding.story_styles（含 styles/*.md），缺失才回退 presets.script
+        # scope=creator → 短剧创作专用风格目录（skills/jzl_creator/style，互不影响）
         try:
-            from .sheding.story_styles import STORY_STYLES as _story_styles, STYLE_LABELS as _style_labels
+            if str(request.query.get("scope") or "").strip().lower() == "creator":
+                from .sheding.story_styles_creator import STORY_STYLES as _story_styles, STYLE_LABELS as _style_labels
+            else:
+                from .sheding.story_styles import STORY_STYLES as _story_styles, STYLE_LABELS as _style_labels
         except Exception:
             from .presets.script import STORY_STYLES as _story_styles
             _style_labels = {}
@@ -1463,8 +1586,13 @@ async def jzl_usage_qr(request):
 # ── Skill 管理（拆解 / 扩写 / 故事风格 的「强化层」设定词）────────────
 # 内置 skill 随插件发布在 sheding/skills/<kind>/；用户导入的存 ComfyUI user/jzl_skills/<kind>/
 # 详见 sheding/skills_loader.py 与 sheding/skills/README.md
+# 🎬 短剧创作用独立目录：skills/jzl_creator/ + user/jzl_skills_creator/
+#    （请求带 scope=creator 时走 skills_loader_creator，和上面完全隔离）
 
-def _jzl_skills():
+def _jzl_skills(scope=None):
+    if str(scope or "").strip().lower() == "creator":
+        from .sheding import skills_loader_creator
+        return skills_loader_creator
     from .sheding import skills_loader
     return skills_loader
 
@@ -1508,6 +1636,95 @@ async def jzl_swap_prompt_preview(request):
         return {"ok": True, "prompt": text, "source": pc.get("source"),
                 "use_llm": bool(pc.get("use_llm")),
                 "llm_backend": pc.get("llm_backend"),
+                "seconds": round(time.time() - t0, 2)}
+
+    try:
+        import asyncio
+        res = await asyncio.get_running_loop().run_in_executor(None, _run)
+        return web.json_response(res)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return web.json_response(
+            {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status=500)
+
+
+@PromptServer.instance.routes.post("/jzl/creator_prompt_generate")
+async def jzl_creator_prompt_generate(request):
+    """📝 提示词预设 →「提示词生成」：按「提示词来源」的 skill 生成一次提示词（只预览，不落盘/不进队列）。
+
+    传 {manager_settings, prompt, story_style, duration, prompt_lang}；
+    返回 {ok, text, source, backend, seconds}。
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    ms = payload.get("manager_settings")
+    if not isinstance(ms, str):
+        import json as _json
+        ms = _json.dumps(ms or {}, ensure_ascii=False)
+    prompt_text = str(payload.get("prompt") or "")
+    story_style = str(payload.get("story_style") or "")
+    duration = str(payload.get("duration") or "5-5")
+    prompt_lang = str(payload.get("prompt_lang") or "中文 [ZH]")
+
+    def _run():
+        from .nodes_short_drama_creator import (_preview_generate_prompt, _llm_backend_label,
+                                                _parse_node_manager_settings)
+        cfg = _parse_node_manager_settings(ms)
+        t0 = time.time()
+        text, err, source = _preview_generate_prompt(cfg, prompt_text, story_style, duration, prompt_lang)
+        if err:
+            return {"ok": False, "error": err, "source": source}
+        return {"ok": True, "text": text, "source": source,
+                "backend": _llm_backend_label(cfg.get("enhance") or {}),
+                "seconds": round(time.time() - t0, 2)}
+
+    try:
+        import asyncio
+        res = await asyncio.get_running_loop().run_in_executor(None, _run)
+        return web.json_response(res)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return web.json_response(
+            {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status=500)
+
+
+@PromptServer.instance.routes.post("/jzl/creator_llm_test")
+async def jzl_creator_llm_test(request):
+    """🤖 大语言模型配置 →「测试大语言模型」：给所选后端发一段固定文字，返回生成结果。
+
+    传 {manager_settings}（节点配置 JSON 字符串或对象）；返回 {ok, text, backend, seconds}。
+    LLM 调用是同步阻塞（本地要加载模型 / CLIP），放线程池里跑，别卡住事件循环。
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    ms = payload.get("manager_settings")
+    if not isinstance(ms, str):
+        import json as _json
+        ms = _json.dumps(ms or {}, ensure_ascii=False)
+    user_msg = str(payload.get("text") or "").strip() or (
+        "帮我生成一段200字的提示词，展示大写字母JZL悬浮在空中闪着金色光芒。")
+    system_prompt = str(payload.get("system_prompt") or "").strip() or (
+        "你是专业的视频提示词写作助手。请严格按用户的要求输出提示词正文，"
+        "只输出提示词本身，不要解释、不要加标题或编号。")
+
+    def _run():
+        from .nodes_short_drama_creator import _llm_chat, _llm_backend_label, _parse_node_manager_settings
+        cfg = _parse_node_manager_settings(ms)
+        enhance = cfg.get("enhance") or {}
+        t0 = time.time()
+        text = _llm_chat(enhance, system_prompt, user_msg, 0)
+        return {"ok": True, "text": str(text or ""),
+                "backend": _llm_backend_label(enhance),
                 "seconds": round(time.time() - t0, 2)}
 
     try:
@@ -1612,10 +1829,10 @@ async def jzl_swap_skill_text(request):
 
 @PromptServer.instance.routes.get("/jzl/skills")
 async def jzl_skills_list(request):
-    """列出某类 skill；不传 kind 时返回类型表。"""
+    """列出某类 skill；不传 kind 时返回类型表。scope=creator 时用短剧创作专用目录。"""
     kind = (request.query.get("kind") or "").strip()
     try:
-        sk = _jzl_skills()
+        sk = _jzl_skills(request.query.get("scope"))
         if not kind:
             return web.json_response({"ok": True,
                                       "kinds": {k: sk.KIND_LABELS[k] for k in sk.KINDS}})
@@ -1635,11 +1852,11 @@ async def jzl_skills_list(request):
 
 @PromptServer.instance.routes.get("/jzl/skills/read")
 async def jzl_skills_read(request):
-    """读取 skill 全文（用于面板内预览）。"""
+    """读取 skill 全文（用于面板内预览）。scope=creator 时用短剧创作专用目录。"""
     kind = (request.query.get("kind") or "").strip()
     skill_id = (request.query.get("id") or "").strip()
     try:
-        sk = _jzl_skills()
+        sk = _jzl_skills(request.query.get("scope"))
         if kind not in sk.KINDS:
             return web.json_response({"ok": False, "error": f"未知 skill 类型：{kind}"}, status=400)
         text = sk.read_skill(kind, skill_id)
@@ -1657,7 +1874,7 @@ async def jzl_skills_import(request):
         post = await request.post()
         kind = (post.get("kind") or "").strip()
         file = post.get("file")
-        sk = _jzl_skills()
+        sk = _jzl_skills(post.get("scope"))
         if kind not in sk.KINDS:
             return web.json_response({"ok": False, "error": f"未知 skill 类型：{kind}"}, status=400)
         if not file or not getattr(file, "file", None):
@@ -1684,7 +1901,7 @@ async def jzl_skills_delete(request):
         payload = await request.json()
         kind = str(payload.get("kind") or "").strip()
         skill_id = str(payload.get("id") or "").strip()
-        sk = _jzl_skills()
+        sk = _jzl_skills(payload.get("scope"))
         if kind not in sk.KINDS:
             return web.json_response({"ok": False, "error": f"未知 skill 类型：{kind}"}, status=400)
         err = sk.delete_skill(kind, skill_id)

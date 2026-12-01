@@ -46,6 +46,16 @@ export function isSwapLike(node) { return !!(node && SWAP_LIKE_TYPES.has(node.ty
 const PANEL_OVERRIDES = new Map();
 export function registerPanelOverride(nodeType, map) { if (nodeType && map) PANEL_OVERRIDES.set(nodeType, map); }
 
+// 面板标题的「按节点类型覆盖」：同一个面板 id 在不同节点上叫法不同
+// （导演台的 help = 📝 节点使用说明；人物替换 / 视频编辑的 help = 📝 提示词预设）。
+const PANEL_LABELS = new Map();
+export function registerPanelLabels(nodeType, map) { if (nodeType && map) PANEL_LABELS.set(nodeType, map); }
+
+function panelTitle(panelId, node) {
+    const own = PANEL_LABELS.get(node?.type);
+    return (own && own[panelId]) || (PANELS[panelId] && PANELS[panelId].label) || "";
+}
+
 const SETTINGS_HOOKS = new Map();
 export function registerSettingsHook(nodeType, hook) { if (nodeType && hook) SETTINGS_HOOKS.set(nodeType, hook); }
 const settingsHookOf = (node) => ((node && SETTINGS_HOOKS.get(node.type)) || null);
@@ -252,7 +262,7 @@ const PANELS = {
     prompt_elements: { label: "➕ 常用提示词元素" },
     align: { label: "🎯 参考元素切换" },
     save_settings: { label: "💾 视频保存设置" },
-    help: { label: "📝 提示词预设" },
+    help: { label: "📝 节点使用说明" },
     video_manager: { label: "🎬 生成视频管理" },
     gen_settings: { label: "🎛️ 运行参数设置" },
     video_params: { label: "🎨 视频参数设置" },
@@ -267,7 +277,7 @@ const PANEL_BUTTONS = [
     { widget: "btn_elements", label: "➕ 常用提示词元素", panel: "prompt_elements" },
     { widget: "btn_preference", label: "🎯 镜头参数预设", panel: "preference_settings" },
     { widget: "btn_align", label: "🎯 参考元素切换", panel: "align" },
-    { widget: "btn_help", label: "📝 提示词预设", panel: "help" },
+    { widget: "btn_help", label: "📝 节点使用说明", panel: "help" },
 ];
 
 const KIND_LABEL = { image: "图片", video: "视频", audio: "音频" };
@@ -5489,7 +5499,7 @@ function renderSaveSettingsPanel(c, settings, node, d) {
     sync();
 }
 
-// ── 📖 节点使用说明面板 ────────────────────────────────
+// ── 📝 节点使用说明面板 ────────────────────────────────
 // 使用说明内置回退 HTML（OpenPose 式内嵌：后端 /jzl/usage_md 不可用时也能显示；完整文档见 docs/USAGE.md）
 const USAGE_FALLBACK_HTML = `
 <div style="font-size:13px;line-height:1.7;color:var(--fg-color,var(--jz-text));">
@@ -5524,7 +5534,7 @@ const USAGE_FALLBACK_HTML = `
 <li>生成路径固定为<b>多参考（REF2VA）</b>：图片 = 身份参考、音频 = 音色/配乐/念白参考（严格使用你上传的音频文件）；<b>不存在首尾帧 / 首帧（fl2va）路径</b>。视频未被引用时，视频与视频音轨端口自动关闭（避免音频误入音轨通道）</li>
 </ul>
 <h4 style="margin:10px 0 4px;color:var(--fg-color,var(--jz-text-strong));">四、界面按钮</h4>
-<p style="margin:4px 0;">🎛️ 运行参数设置 ｜ 🎨 视频参数设置 ｜ 📁 参考素材管理 ｜ 🤖 大语言模型配置 ｜ 🎭 采样解码设置 ｜ 🎬 生成视频管理 ｜ ➕ 常用提示词元素 ｜ 🎯 镜头参数预设 ｜ 🎯 参考元素切换 ｜ 📖 节点使用说明</p>
+<p style="margin:4px 0;">🎛️ 运行参数设置 ｜ 🎨 视频参数设置 ｜ 📁 参考素材管理 ｜ 🤖 大语言模型配置 ｜ 🎭 采样解码设置 ｜ 🎬 生成视频管理 ｜ ➕ 常用提示词元素 ｜ 🎯 镜头参数预设 ｜ 🎯 参考元素切换 ｜ 📝 节点使用说明</p>
 <p style="margin:4px 0;color:var(--jz-text-dim);">「🎛️ 运行参数设置」「🎨 视频参数设置」为「🎬 短剧导演台」专用：把运行模式 / 故事风格 / 故事名称、画幅 / 像素 / 时长 / 段数收进面板，节点表面更清爽。</p>
 <ul style="padding-left:20px;margin:4px 0;">
 <li><b>保存模式</b>：分段保存（逐段输出接 VHS）/ 拼接保存（合并为一段再输出），仅影响下游 VHS</li>
@@ -5619,6 +5629,60 @@ function renderHelpPanel(c) {
     c.append(qrWrap);
 }
 
+// 🎬 生成视频管理（🎭 人物替换 / 视频编辑）：直接列出「分段输出」这个保存目录下的 mp4
+// （按文件名前缀匹配），不再提供「📥 加载视频」的上/下层目录浏览；最上级 = ComfyUI/output。
+// 数据来自 /jzl/output_videos?dir=<相对 output 的目录>（与短剧创作共用同一后端实现）。
+// 返回刷新函数，供「分段输出」变化时重新加载。
+function renderOutputVideoBrowser(c, startRel, namePrefix) {
+    const curRel = String(startRel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const pre = String(namePrefix || "").trim();
+    const top = el("div", "display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;");
+    const curLabel = el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));line-height:1.6;white-space:pre-wrap;flex:1 1 auto;min-width:0;", "目录：output/");
+    const rf = el("button", "background:var(--jz-accent-bg);color:var(--jz-on-accent);border:1px solid #5b9bd5;border-radius:4px;padding:6px 10px;font-size:12px;cursor:pointer;white-space:nowrap;", "🔄 刷新");
+    rf.title = "重新列出保存目录里的视频";
+    rf.addEventListener("mousedown", (e) => e.stopPropagation());
+    top.append(curLabel, rf);
+    c.append(top);
+    const grid = el("div", "display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;align-content:start;min-height:120px;");
+    c.append(grid);
+
+    const loadDir = async () => {
+        grid.innerHTML = "";
+        curLabel.textContent = "目录：output/" + (curRel ? curRel + "/" : "") + "（读取中…）";
+        try {
+            const resp = await api.fetchApi(`/jzl/output_videos?dir=${encodeURIComponent(curRel)}`);
+            const data = await resp.json().catch(() => ({}));
+            if (!data || data.ok === false) throw new Error((data && data.error) || "读取失败");
+            const vids = (data.videos || []).filter((v) => !pre || String(v.name || "").startsWith(pre));
+            curLabel.textContent = "目录：output/" + (curRel ? curRel + "/" : "")
+                + `（视频 ${vids.length} 个` + (pre ? ` ｜ 文件名前缀「${pre}」` : "") + "）";
+            if (!vids.length) {
+                grid.append(el("div", "font-size:12px;color:var(--jz-text-dim);padding:8px;grid-column:1/-1;",
+                    `output/${curRel ? curRel + "/" : ""} 下暂无${pre ? `以「${pre}」开头的` : ""} mp4（运行一次生成后即会落盘）。`));
+                return;
+            }
+            vids.forEach((v) => {
+                const card = el("div", "cursor:pointer;border-radius:6px;border:1px solid var(--jz-border);background:var(--jz-inset);overflow:hidden;");
+                card.title = `${v.name}\n（点击预览播放）`;
+                const im = document.createElement("img");
+                im.style.cssText = "width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#000;";
+                im.src = api.apiURL(`/jzl/video_thumb?path=${encodeURIComponent(v.path)}`);
+                im.onerror = () => { im.remove(); const ic = el("div", "width:100%;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;font-size:24px;background:#000;", "🎬"); card.insertBefore(ic, card.firstChild); };
+                const lb = el("div", "font-size:10px;color:var(--jz-info);text-align:center;padding:4px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", v.name);
+                card.append(im, lb);
+                card.addEventListener("mousedown", (e) => e.stopPropagation());
+                card.addEventListener("click", () => { if (v.path) showVideoPreview(v.path); });
+                grid.append(card);
+            });
+        } catch (e) {
+            grid.append(el("div", "font-size:12px;color:var(--jz-error);padding:8px;grid-column:1/-1;", `加载失败：${(e && e.message) || e}`));
+        }
+    };
+    rf.addEventListener("click", () => loadDir());
+    loadDir();
+    return loadDir;
+}
+
 // 📥 加载视频（仅 Max）：保存模式(勾选：分段保存默认 / 拼接保存 / 拼接后删除分段) +
 // 自动识别(跟随节点故事名) 或 选择已识别文件夹 加载 output/jzl/{故事名}/ 视频，6 列多宫格点击预览。
 function renderVideoManagerPanel(c, node, settings, d) {
@@ -5655,7 +5719,10 @@ function renderVideoManagerPanel(c, node, settings, d) {
             "写法：文件夹/视频名称。例 视频/人物替换 →\n"
             + `  文件夹：output/${shown.dir ? shown.dir + "/" : ""}\n`
             + `  文件名：${shown.name}_2次生成分段1_00001.mp4\n`
-            + "下方宫格按同一前缀加载本批结果；只写一个词则直接落在 output 根目录。"));
+            + "下方宫格直接列出这个保存目录里的视频（按文件名前缀匹配），改前缀后自动刷新。"));
+        // 🎭 人物替换 / 视频编辑：宫格 = 保存目录里的视频（最上级 = ComfyUI/output）
+        refresh = renderOutputVideoBrowser(c, shown.dir, shown.name);
+        return;
     }
     // ── 保存模式（仅其它节点；🎭 人物替换恒为逐段落盘，合并交给「视频批量拼接」）──
     if (!isSwapLike(node)) {
@@ -5824,7 +5891,7 @@ function buildModal(node, data, panelId) {
     ensureManagerStyle();
     const settings = (data && data.settings) ? data.settings : defaultSettings();
     const d = data || { llm_models: [], mmproj_models: ["None"], chat_handlers: ["None"] };
-    const title = (PANELS[panelId] && PANELS[panelId].label) || "🎬 JZL - 🤖 MiniMax-H3短剧导演台Pro";
+    const title = panelTitle(panelId, node) || "🎬 JZL - 🤖 MiniMax-H3短剧导演台Pro";
 
     const overlay = el("div", "position:fixed;inset:0;background:rgba(0,0,0,0.78);z-index:9999;display:flex;align-items:center;justify-content:center;overflow:auto;");
     // 固定为最大高度：切换面板时窗口尺寸不跳动；内容不足时底部留空（panelBox 仍是 flex:1）
@@ -5949,7 +6016,7 @@ function buildModal(node, data, panelId) {
     }
     dialog.append(error, footer);
     if (panelId === "help") {
-        // 「📖 节点使用说明」是纯说明，不需要保存/自动保存/字号/界面缩放；
+        // 「📝 节点使用说明」是纯说明，不需要保存/自动保存/字号/界面缩放；
         // 但 🎭 人物替换的「📝 提示词预设」也渲染在这个槽位上 —— 它有真实配置，必须能保存，
         // 所以对人物替换节点保留「自动保存 + 💾 保存」，只隐藏纯说明节点的那一套。
         const isSwapHelp = isSwapLike(node);
