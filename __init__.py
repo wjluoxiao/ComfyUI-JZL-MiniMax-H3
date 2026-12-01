@@ -1541,6 +1541,20 @@ async def jzl_usage_md(request):
         return web.Response(status=404, text=f"文档读取失败: {str(e)}")
 
 
+@PromptServer.instance.routes.get("/jzl/creator_last_prompt")
+async def jzl_creator_last_prompt(request):
+    """「短剧创作 · 预览提示词」兜底：返回最近一次运行实际送编码的提示词。
+
+    正常出片时前端未必能收到 execute 回传的 ui（节点输出含视频时不同版本行为不一致），
+    所以后端每次运行都落一份盘，面板打开/队列结束时从这里补读。
+    """
+    try:
+        from .nodes_short_drama_creator import _load_preview_text
+        return web.json_response({"ok": True, "text": _load_preview_text()})
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e), "text": ""})
+
+
 @PromptServer.instance.routes.get("/jzl/reshoot/load")
 async def jzl_reshoot_load(request):
     """重拍模式：读取最后一次 LLM 拆解/增强后的完整提示词（output/jzl/最近提示词.json）。

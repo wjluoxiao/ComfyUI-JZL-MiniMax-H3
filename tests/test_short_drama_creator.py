@@ -314,6 +314,17 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertIn("node?.__jzlSetTextOnly?.(!!on)", pres)
         self.assertIn('makeSectionTitle("预览提示词")', pres)
         self.assertIn("previewBox.readOnly = true;", pres)
+        # 正常出片也要能显示：① onExecuted 推 ui ② 直听 executed 事件 ③ 面板打开/队列结束时从后端补拉
+        self.assertIn("api.addEventListener(\"executed\"", js)
+        self.assertIn("api.addEventListener(\"executing\"", js)
+        self.assertIn('api.fetchApi("/jzl/creator_last_prompt")', pres)
+        self.assertIn("node.__jzlPullPreview = pullLastPreview;", pres)
+        py = _read(PY_FILE)
+        self.assertIn('_ui_out["jzl_creator_prompt"] = [_pv_txt]', py)
+        self.assertIn("_save_preview_text(_pv_txt)", py)
+        self.assertIn("def _load_preview_text():", py)
+        init = _read(os.path.join(_ROOT, "__init__.py"))
+        self.assertIn('@PromptServer.instance.routes.get("/jzl/creator_last_prompt")', init)
         # 顺序：文本输出 → 预览提示词 → 镜头参数预设
         order = ['makeSectionTitle("文本输出")',
                  'makeSectionTitle("预览提示词")', 'makeSectionTitle("镜头参数预设")']
@@ -452,6 +463,46 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertIn('if _txt.startswith("```"):', seg)
         self.assertIn('if "[SHOT_START]" not in _txt or "[SHOT_END]" not in _txt:', seg)
 
+    def test_ui_terminology_and_polish(self):
+        """术语统一 / 二次采样折叠 / 自动保存按钮语义 / 只读解码项去输入框化。"""
+        js = _read(JS_FILE)
+        # ① 采样解码设置 = 🎛️（不再用 🎭）
+        self.assertIn("🎛️ 采样解码设置", js)
+        self.assertNotIn("🎭 采样解码设置", js)
+        # ② 术语统一：参考素材 / 参考素材显示窗（不再出现「资产显示窗」「引用资产设置」）
+        self.assertNotIn("资产显示窗", js)
+        self.assertNotIn("引用资产设置", js)
+        self.assertIn("📁 参考素材显示窗（点击插入）", js)
+        self.assertIn("「📁 参考素材管理」添加", js)
+        # ③ 子菜单头那句「根据本地环境配置参数…」已删
+        self.assertNotIn("根据本地环境配置参数", js)
+        # ④ 自动保存勾选时只留一个「完成」（取消会误导）
+        self.assertIn("const syncFooterBtns = () => {", js)
+        self.assertIn('saveBtn.textContent = auto ? "✅ 完成" : "💾 保存";', js)
+        self.assertIn('cancelBtn.style.display = auto ? "none" : "";', js)
+        self.assertIn("const ok = await doSave(auto, panelId === \"assets\");", js)
+        # ⑤ 未启用二次采样时参数整块收起
+        self.assertIn("const secBox = el(\"div\", \"\");", js)
+        self.assertIn("const syncSecBox = () => { secBox.style.display = sec.enabled ? \"\" : \"none\"; };", js)
+        self.assertIn("v => { sec.enabled = !!v; syncSecBox(); }", js)
+        # 开关必须排在参数容器之前（否则勾选后开关被挤到最底下）
+        self.assertLess(js.index('normalBox.append(field("启用二次采样"'), js.index("normalBox.append(secBox);"))
+        self.assertIn('secBox.append(field("运行设备"', js)
+        self.assertIn("secBox.append(field(\"K采样器\", selectControl(OPTIONS.samplers, sec.sampler", js)
+        # ⑥ 视频解码 / 音频解码 = 无边框只读文字
+        self.assertIn('field("视频解码", el("div", "font-size:13px;color:var(--descrip-text,var(--jz-text-dim));padding:2px 0;border:none;background:transparent;"', js)
+        self.assertIn('field("音频解码", el("div", "font-size:13px;color:var(--descrip-text,var(--jz-text-dim));padding:2px 0;border:none;background:transparent;"', js)
+
+    def test_load_manager_keeps_lists_payload(self):
+        """loadManager 必须把 loadLists() 的列表一起返回（漏掉 → 面板拿不到模型列表，下拉全变「未找到」）。
+
+        历史坑：`return { settings, ...lists }` 里的 `...lists` 被当成无用变量清掉过 → loadManager 抛
+        ReferenceError（lists is not defined）→ 大语言模型配置的「本地LLM / 本地CLIP」模型下拉全空。
+        """
+        js = _read(JS_FILE)
+        self.assertIn("const lists = await loadLists();", js)
+        self.assertIn("return { settings, ...lists };", js)
+
     def test_prompt_save_dir_setting(self):
         """「文本输出」里的提示词保存位置：写法同视频保存目录（文件夹/文件名），批次号+编号递增。"""
         py = _read(PY_FILE)
@@ -530,7 +581,7 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
 
     def test_llm_test_endpoint_and_prompt_ui(self):
         py = _read(PY_FILE)
-        self.assertIn('_ui_out["jzl_creator_prompt"] = ["\\n\\n".join(_enc_prompts)', py)
+        self.assertIn('_ui_out["jzl_creator_prompt"] = [_pv_txt]', py)
         init = _read(os.path.join(_ROOT, "__init__.py"))
         self.assertIn('@PromptServer.instance.routes.post("/jzl/creator_llm_test")', init)
         self.assertIn("帮我生成一段200字的提示词，展示大写字母JZL悬浮在空中闪着金色光芒。", init)
@@ -686,9 +737,12 @@ class PromptActionButtonsTest(unittest.TestCase):
         for kept in ("btn_video_params", "btn_prompt_preset", "btn_assets", "btn_prompt",
                      "btn_pref", "btn_video_manager"):
             self.assertIn(kept, block, kept)
-        # 第一排 = 视频参数设置 + 提示词预设
-        self.assertLess(block.index("btn_video_params"), block.index("btn_prompt_preset"))
-        self.assertLess(block.index("btn_prompt_preset"), block.index("btn_assets"))
+        # 第一排 = 视频参数设置 + 参考素材管理（各占半排）；第二排 = 大语言模型配置 / 提示词预设 / 采样解码设置 / 生成视频管理
+        self.assertLess(block.index("btn_video_params"), block.index("btn_assets"))
+        self.assertLess(block.index("btn_assets"), block.index("btn_prompt"))
+        self.assertLess(block.index("btn_prompt"), block.index("btn_prompt_preset"))
+        self.assertLess(block.index("btn_prompt_preset"), block.index("btn_pref"))
+        self.assertLess(block.index("btn_pref"), block.index("btn_video_manager"))
 
     def test_prompt_row_has_three_text_buttons(self):
         js = _read(JS_FILE)

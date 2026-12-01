@@ -202,18 +202,6 @@ DECODE_CLEANUP_OPTIONS = ["卸载显存模型", "不做清理"]
 DECODE_AUDIO_OPTIONS = ["VAE解码（音频）"]
 
 
-def _preference_options():
-    """镜头语言偏好选项（与 JZL_MiniMaxH3Preference / JZL_MiniMaxPreset 保持一致）。"""
-    try:
-        from .nodes_llama import JZL_MiniMaxH3Preference as _P, JZL_MiniMaxPreset as _Pr
-        return (list(_P._SHOT_SIZES), list(_P._CAMERA_MOVES), list(_P._CUT_RHYTHMS),
-                list(_P._TRANSITIONS), list(_P._CREATIVE_REQS), list(_P._DETAIL_LENGTHS),
-                list(_Pr._MUSIC))
-    except Exception:
-        return (["随机组合"], ["随机组合"], ["随机"], ["随机"], ["无特别要求"],
-                ["标准 (350-500字)"], ["禁止音乐 / No Music"])
-
-
 # ── 运行模式（四模式统一 + 表情前缀显示）──────────────────────────
 # 下拉显示带表情（🛠️拆解 / 📚扩写 / 📝仅提示词 / 🪄穿透），保存值 = 显示文本（含表情）；
 # execute 内用 _normalize_run_mode 剥离表情前缀与旧别名，统一回纯名比较，避免每处判断改。
@@ -572,6 +560,43 @@ def _last_script_file():
     return os.path.join(d, "最近提示词.json")
 
 
+def _preview_text_file():
+    """「预览提示词」最近一次内容（正常出片也要能显示，不能只靠前端 ui 回传）。"""
+    try:
+        base = os.path.abspath(folder_paths.get_output_directory())
+    except Exception:
+        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "..", "output")
+    d = os.path.join(base, "jzl")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return os.path.join(d, "短剧创作_最近预览提示词.txt")
+
+
+def _save_preview_text(text):
+    """把本次实际送入编码的提示词存一份，供前端「预览提示词」兜底读取（失败不影响出片）。"""
+    try:
+        with open(_preview_text_file(), "w", encoding="utf-8", newline="\n") as f:
+            f.write(str(text or ""))
+        return True
+    except Exception as e:
+        print(f"[JZL-短剧创作] ⚠️ 预览提示词落盘失败：{e}")
+        return False
+
+
+def _load_preview_text():
+    """读最近一次的预览提示词（无记录返回空串）。"""
+    try:
+        p = _preview_text_file()
+        if not os.path.isfile(p):
+            return ""
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except Exception:
+        return ""
+
+
 def _save_last_script(story_name, script):
     """保存最后一次 LLM 拆解/增强后的完整提示词（供重拍模式「提示词选择」加载）。"""
     try:
@@ -615,23 +640,6 @@ def _pt_seg_count(script):
     或按设定值多生成空占位段。现在一律以提示词实际分段数为准（上限 SEGMENT_COUNT_MAX）。
     """
     return min(SEGMENT_COUNT_MAX, len(_shot_blocks(script)))
-
-
-def _validate_script(script, video_count=6):
-    """生产规范校验：重拍模式加载提示词时检查，返回错误/警告描述列表（空 = 通过）。"""
-    errs = []
-    if not script or not script.strip():
-        return ["提示词为空"]
-    shots = [s.strip() for s in re.findall(r'\[SHOT_START\](.*?)\[SHOT_END\]', script or "", re.DOTALL)]
-    if not shots:
-        return ["未识别到 [SHOT_START]~[SHOT_END] 分段（拆解结果可能损坏）"]
-    n = _vc_count(video_count)
-    if len(shots) != n:
-        errs.append(f"识别到 {len(shots)} 段，与当前「生成视频数量」{n} 不一致")
-    noh3 = [i + 1 for i, s in enumerate(shots) if "===H3_PROMPT===" not in s]
-    if noh3:
-        errs.append(f"第 {', '.join(str(x) for x in noh3[:6])}{'…' if len(noh3) > 6 else ''} 段缺少 ===H3_PROMPT=== 标记")
-    return errs
 
 
 def _check_decomposed_script(script, video_count, auto_count=False, tag="管理器"):
@@ -748,11 +756,6 @@ def _collect_slots_ex(raw, kind, limit):
             _log_once(f"[JZL-素材] ⚠️ 参考槽位「{name}」未载入素材池（{asset_name}）"
                       f"→ 该参考已忽略；请检查对应素材是否已上传文件")
     return out
-
-
-def _collect_slots(raw, kind, limit):
-    """同 _collect_slots_ex，只取数据（供不需要打印调用信息的调用点使用）。"""
-    return [d for _, d in _collect_slots_ex(raw, kind, limit)]
 
 
 def _collect_refs_with_names(scene, vid, aud, mention_names):
@@ -1525,11 +1528,6 @@ def _sample_first_pass(model, positive, latent, sample_decode, seed, vae, tag="�
             _sd.get("sampler") or "res_multistep", seed,
             float(_sd.get("cfg", 1.0) or 1.0))
     return _sample_av(model, positive, latent, _sd, seed)
-
-
-def _semantic_bridge_on(manager):
-    """「生成设定 → 语义修正」是否开启（语义桥）。"""
-    return bool(((manager or {}).get("semantic_bridge") or {}).get("enabled"))
 
 
 def _apply_semantic_bridge(positive, manager, tag="管理器"):
@@ -4430,15 +4428,15 @@ def _preview_generate_prompt(manager, story_text, story_style="", duration="5-5"
 
 
 def _segment_prompt_txt_path(mp4_path):
-    """?? mp4 ? ?? .txt?????????????"""
+    """分段 mp4 → 同名 .txt 的路径（重拍时改提示词用）。"""
     return os.path.splitext(str(mp4_path))[0] + ".txt"
 
 
 def _write_segment_prompt_txt(mp4_path, body):
-    """?????????????? mp4 ??? .txt?????????????/????
+    """把该段提示词写进 mp4 的同名 .txt（重拍/重新生成本段时读取）。
 
-    ????? [SHOT_START]?[SHOT_END]?????????????????????????
-    ?????????????????????
+    统一包一层 [SHOT_START]/[SHOT_END]，让重拍链路按标准分段块解析；
+    内容为空时写空文件（等同该段没有可复用的提示词）。
     """
     try:
         txt = _segment_prompt_txt_path(mp4_path)
@@ -4448,12 +4446,12 @@ def _write_segment_prompt_txt(mp4_path, body):
             f.write(payload)
         return txt
     except Exception as e:
-        print(f"[JZL-????] ?? ??????????{e}")
+        print(f"[JZL-短剧创作] ⚠️ 分段提示词写盘失败：{e}")
         return None
 
 
 def _read_segment_prompt_txt(mp4_path):
-    """??? .txt ????????? [SHOT_START]/[SHOT_END] ????????????"""
+    """读该段同名 .txt 的提示词（已含 [SHOT_START]/[SHOT_END] 就原样返回）。"""
     try:
         txt = _segment_prompt_txt_path(mp4_path)
         if not os.path.isfile(txt):
@@ -4466,7 +4464,7 @@ def _read_segment_prompt_txt(mp4_path):
 
 
 def _next_retake_filename(dir_path, stem):
-    """???? + -01/-02?????????????????????????"""
+    """同名 + -01/-02 的可用文件名（重拍多次不覆盖旧视频）。"""
     try:
         names = os.listdir(dir_path)
     except Exception:
@@ -5182,6 +5180,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         _save_generated_prompt(prompt_input, manager, story_name)
         if bool(manager.get("text_only")):
             _pv = prompt_input or ""
+            _save_preview_text(_pv)
             print(f"[JZL-短剧创作] 📄 仅提示词生成：提示词已生成（{len(_pv)} 字），本次不编码、不采样、不落盘。")
             return io.NodeOutput([], _pv,
                                  block_execution="📄 仅提示词生成：提示词已产出（见「预览提示词」），"
@@ -5409,5 +5408,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         # 👁 预览提示词：把本次实际使用的最终提示词推回前端（面板「预览提示词」实时显示）
         _ui_out = dict(_seed_ui or {})
         # 预览提示词：优先给「本次实际送入编码」的逐段提示词；一段都没编码（缺模型等）→ 退回处理后的整份提示词
-        _ui_out["jzl_creator_prompt"] = ["\n\n".join(_enc_prompts) if _enc_prompts else (prompt_input or "")]
+        _pv_txt = "\n\n".join(_enc_prompts) if _enc_prompts else (prompt_input or "")
+        _ui_out["jzl_creator_prompt"] = [_pv_txt]
+        _save_preview_text(_pv_txt)   # 前端兜底：ui 没送到也能从 /jzl/creator_last_prompt 读到
         return io.NodeOutput(videos, prompt_input, ui=_ui_out)

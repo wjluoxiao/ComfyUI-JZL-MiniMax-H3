@@ -33,9 +33,6 @@ const CREATOR_NODE_TYPE = "JZL_MiniMaxAssetManagerShortDramaCreator";
 // 是为了让从 asset_manager.js 复刻来的逻辑（isShortDrama 分支、保存裁剪等）原样生效。
 const NODE_TYPE = CREATOR_NODE_TYPE;
 const SHORTDRAMA_NODE_TYPE = CREATOR_NODE_TYPE;
-// 其它导演台类型：仅用于「跨节点读取」（如生成视频查看器跟随 Max 的故事名）。
-// 本文件不会给它们注册 onNodeCreated / 按钮 / 面板。
-const MINI_NODE_TYPE = "JZL_MiniMaxAssetManagerMini";
 const MAX_NODE_TYPE = "JZL_MiniMaxAssetManagerMax";
 const INF_NODE_TYPE = "JZL_MiniMaxAssetManagerInfinite";
 // ── 侧载（overlay）注册表：从资产管理器复刻来的通用扩展点 ─────────────────
@@ -54,7 +51,6 @@ export function registerPanelOverride(nodeType, map) { if (nodeType && map) PANE
 // 面板标题的「按节点类型覆盖」：同一个面板 id 在不同节点上叫法不同
 // （导演台 / 短剧创作的 help = 📝 节点使用说明；人物替换 / 视频编辑的 help = 📝 提示词预设）。
 const PANEL_LABELS = new Map();
-export function registerPanelLabels(nodeType, map) { if (nodeType && map) PANEL_LABELS.set(nodeType, map); }
 
 function panelTitle(panelId, node) {
     const own = PANEL_LABELS.get(node?.type);
@@ -64,8 +60,6 @@ function panelTitle(panelId, node) {
 const SETTINGS_HOOKS = new Map();
 export function registerSettingsHook(nodeType, hook) { if (nodeType && hook) SETTINGS_HOOKS.set(nodeType, hook); }
 const settingsHookOf = (node) => ((node && SETTINGS_HOOKS.get(node.type)) || null);
-const VIEWER_NODE_TYPE = "JZL_MiniMaxVideoViewer";
-const SCRIPT_VIEWER_NODE_TYPE = "JZL_MiniMaxScriptViewer";
 
 // ── 纯文本模式（仅提示词输出 / 故事扩写模式）自动静音 ─────────────────
 // 上游：model/clip/vae/audio_vae；下游：除「剧本文本输出(已处理剧本/已拆解剧本)」外的其它输出所连节点。
@@ -261,7 +255,7 @@ export const OPTIONS = {
 const PANELS = {
     assets: { label: "📁 参考素材管理" },
     prompt: { label: "🤖 大语言模型配置" },
-    preference: { label: "🎭 采样解码设置" },
+    preference: { label: "🎛️ 采样解码设置" },
     preference_settings: { label: "🎯 镜头参数预设" },
     prompt_elements: { label: "➕ 常用提示词元素" },
     align: { label: "🎯 参考元素切换" },
@@ -276,7 +270,7 @@ const PANELS = {
 const PANEL_BUTTONS = [
     { widget: "btn_assets", label: "📁 参考素材管理", panel: "assets" },
     { widget: "btn_prompt", label: "🤖 大语言模型配置", panel: "prompt" },
-    { widget: "btn_pref", label: "🎭 采样解码设置", panel: "preference" },
+    { widget: "btn_pref", label: "🎛️ 采样解码设置", panel: "preference" },
     { widget: "btn_save", label: "💾 视频保存设置", panel: "save_settings" },
     { widget: "btn_elements", label: "➕ 常用提示词元素", panel: "prompt_elements" },
     { widget: "btn_preference", label: "🎯 镜头参数预设", panel: "preference_settings" },
@@ -558,7 +552,7 @@ function healVideoCountWidget(node) {
 // ── @ 引用素材（按节点独立缓存） ─────────────────────────────
 let mentionMenu = null;
 let mentionState = null;  // { editable, start, end }
-let promptCaretPos = null;  // 记忆的光标偏移（null=末尾），供资产显示窗点击插入定位
+let promptCaretPos = null;  // 记忆的光标偏移（null=末尾），供参考素材显示窗点击插入定位
 function notifyAssetsChanged(node) {
     if (!node) return;
     loadManager(node).then((data) => {
@@ -568,7 +562,6 @@ function notifyAssetsChanged(node) {
 }
 
 const KIND_PREFIX = { image: "图片", video: "视频", audio: "音频" };
-const KIND_ICON = { image: "🖼️", video: "🎬", audio: "🎧" };
 
 // @资产 富文本着色：图片按类型（角色/场景/道具/自定义）分色，视频/音频各一色
 const ASSET_COLORS = {
@@ -598,30 +591,6 @@ function rememberCaret(editable) {
     }
 }
 
-// 在普通 <textarea> 的光标处插入素材名（保留滚动位置，并触发 input 让上层同步保存）
-function insertAssetIntoTextarea(textarea, item, caretRef) {
-    if (!textarea) return;
-    const name = (item && (item.matchName || item.display || item.token || "") || "").trim();
-    if (!name) return;
-    const txt = String(textarea.value || "");
-    let off = null;
-    try {
-        if (typeof textarea.selectionStart === "number") off = textarea.selectionStart;
-    } catch (_) {}
-    if (typeof off !== "number" && typeof textarea.__lastCaret === "number") off = textarea.__lastCaret;
-    if (typeof off !== "number" && caretRef && typeof caretRef.value === "number") off = caretRef.value;
-    if (typeof off !== "number") off = txt.length;
-    off = Math.max(0, Math.min(txt.length, Math.floor(off)));
-    const scroll = textarea.scrollTop;
-    textarea.value = txt.slice(0, off) + name + txt.slice(off);
-    const pos = off + name.length;
-    try { textarea.setSelectionRange(pos, pos); } catch (_) {}
-    textarea.__lastCaret = pos;
-    if (caretRef) caretRef.value = pos;
-    try { textarea.scrollTop = scroll; } catch (_) {}
-    textarea.focus();
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-}
 
 // contenteditable 光标辅助
 function caretOffset(editable) {
@@ -689,25 +658,6 @@ function getPromptText(editable) {
     return out;
 }
 
-function insertSpanAtCaret(editable, span) {
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount && editable.contains(sel.anchorNode)) {
-        const range = sel.getRangeAt(0);
-        range.deleteContents();
-        range.insertNode(span);
-        range.setStartAfter(span);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-    } else {
-        editable.appendChild(span);
-        const r = document.createRange();
-        r.selectNodeContents(editable);
-        r.collapse(false);
-        sel?.removeAllRanges();
-        sel?.addRange(r);
-    }
-}
 function setCaretToOffset(editable, offset) {
     // 与 caretOffset/getPromptText 保持一致：资产 token 整体按 dataset.jzlName（资产名）长度计。
     // 否则光标定位会错位 → 点击资产窗插入跑到错误位置。
@@ -1181,7 +1131,7 @@ function renderAssetWindow(windowBox, textarea, node, onInsert, insertFn) {
     windowBox.innerHTML = "";
     const items = collectMentionItems(node);
     if (!items.length) {
-        windowBox.append(el("div", "font-size:11px;color:#777;padding:4px;", "（暂无素材，到「引用资产设置」添加）"));
+        windowBox.append(el("div", "font-size:11px;color:#777;padding:4px;", "（暂无素材，请到「📁 参考素材管理」添加）"));
         windowBox.style.height = "30px";
         windowBox.__onResize?.();
         return;
@@ -1334,7 +1284,6 @@ async function archiveAssets(node, settings) {
 // 旧默认值 → 新默认值的一次性迁移。返回是否发生了改动。
 // 只改写「与我们上一版内置默认完全相同」的字段（说明用户从未手动改过），避免覆盖用户自己的配置。
 function migrateLegacyDefaults(s, node) {
-    const isSwap = isSwapLike(node);
     let changed = false;
     // ① 旧默认 API 值
     const LEGACY = [
@@ -1773,7 +1722,7 @@ function openTextZoomEditor(title, getText, onSave, node) {
     const box = el("div", "width:84%;max-width:1040px;height:92%;max-height:920px;background:var(--comfy-menu-bg,#242424);border:1px solid var(--border-color,var(--jz-border));border-radius:8px;display:flex;flex-direction:column;padding:12px;box-sizing:border-box;box-shadow:0 8px 40px rgba(0,0,0,.5);");
     const head = el("div", "display:flex;align-items:center;gap:8px;margin-bottom:10px;flex:0 0 auto;flex-wrap:wrap;");
     head.appendChild(el("span", "font-size:14px;font-weight:600;color:var(--jz-text-strong);flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", title));
-    // 主体：左 = contenteditable 编辑器，右 = 资产显示窗（点击插入 @）
+    // 主体：左 = contenteditable 编辑器，右 = 参考素材显示窗（点击插入 @）
     const body = el("div", "flex:1 1 auto;display:flex;min-height:0;");
     // 内容区：contenteditable（支持 @token 富文本显示）
     const editor = document.createElement("div");
@@ -1856,7 +1805,7 @@ function openTextZoomEditor(title, getText, onSave, node) {
     if (node) head.append(aBtn);
     if (hasShots) head.append(bBtn, oneBtn);
     head.append(cBtn, sBtn, xBtn);
-    // 资产显示窗（点击素材插入 @ 引用到放大编辑器；仅当节点存在时显示）
+    // 参考素材显示窗（点击素材插入 @ 引用到放大编辑器；仅当节点存在时显示）
     if (node) {
         editor.__node = node;  // insertAssetToken 内部会自动激活主节点「显示引用」模式
         const zoomCaret = { value: null };  // 放大编辑器独立光标记忆（与主框全局 promptCaretPos 隔离）
@@ -1907,7 +1856,7 @@ function openTextZoomEditor(title, getText, onSave, node) {
             editor.dispatchEvent(new Event("input", { bubbles: true }));
         });
         const assetCol = el("div", "flex:0 0 284px;display:flex;flex-direction:column;margin-left:10px;min-height:0;");
-        const assetTitle = el("div", "font-size:12px;color:var(--jz-text-dim);margin-bottom:6px;flex:0 0 auto;", "📁 资产显示窗（点击插入）");
+        const assetTitle = el("div", "font-size:12px;color:var(--jz-text-dim);margin-bottom:6px;flex:0 0 auto;", "📁 参考素材显示窗（点击插入）");
         // 素材多时出现滚动条会占 ~17px 宽度，把 3 列挤成 2 列：scrollbar-gutter:stable 让滚动条占固定 gutter 不压缩内容宽度，
         // 配 284px 列宽（284-2边框-8内边距-17滚动条=257px ≥ 3列所需 246px），有无滚动条都稳定 3 列。
         const assetScroll = el("div", "flex:1 1 auto;overflow-y:auto;min-height:0;scrollbar-gutter:stable;border:1px solid var(--jz-border);border-radius:5px;background:var(--jz-bg);padding:4px;box-sizing:border-box;");
@@ -1947,31 +1896,6 @@ export function makeSectionTitle(text) {
     return el("div", "margin:14px 0 4px;font-size:14px;font-weight:600;color:var(--fg-color,var(--jz-text-strong));border-bottom:1px solid var(--border-color,var(--jz-border));padding-bottom:4px;", text);
 }
 
-function makeCountRow(labelText, kind, value, onChange) {
-    const row = el("div", "display:flex;align-items:center;gap:6px;");
-    row.append(el("span", "font-size:12px;color:var(--fg-color,var(--jz-text));white-space:nowrap;", labelText));
-    const dec = el("button", "width:26px;height:26px;background:var(--comfy-input-bg,var(--jz-bg-raise));color:var(--fg-color,var(--jz-text));border:1px solid var(--border-color,var(--jz-border));border-radius:5px;font-size:12px;line-height:1;cursor:pointer;", "◀");
-    dec.title = "减少数量";
-    const inp = el("input", "width:44px;text-align:center;background:var(--comfy-input-bg,var(--jz-bg));color:var(--fg-color,var(--jz-text));border:1px solid var(--border-color,var(--jz-border));border-radius:4px;padding:4px 0;font-size:13px;");
-    inp.type = "number";
-    inp.min = "0";
-    inp.max = "64";
-    inp.step = "1";
-    inp.value = value;
-    inp.className = "jzl-count-input";
-    const inc = el("button", "width:26px;height:26px;background:var(--comfy-input-bg,var(--jz-bg-raise));color:var(--fg-color,var(--jz-text));border:1px solid var(--border-color,var(--jz-border));border-radius:5px;font-size:12px;line-height:1;cursor:pointer;", "▶");
-    inc.title = "增加数量";
-    const apply = (n) => {
-        n = Math.max(0, Math.min(64, Math.floor(n)));
-        inp.value = n;
-        onChange(n);
-    };
-    dec.addEventListener("click", () => apply((parseInt(inp.value, 10) || 0) - 1));
-    inc.addEventListener("click", () => apply((parseInt(inp.value, 10) || 0) + 1));
-    inp.addEventListener("change", () => apply(parseInt(inp.value, 10) || 0));
-    row.append(dec, inp, inc);
-    return row;
-}
 
 function showFullImage(path) {
     // 弹窗显示原图（非缩略图）
@@ -2681,17 +2605,6 @@ function insertPromptElement(editable, text, trailing) {
     editable.dispatchEvent(new Event("change"));
 }
 
-// ── 原生提示词 textarea：@ 素材菜单（悬浮窗定位在光标后面）──
-function getPromptTextarea(w) {
-    if (!w) return null;
-    if (w.element?.tagName === "TEXTAREA") return w.element;
-    if (w.element?.querySelector) {
-        const ta = w.element.querySelector("textarea");
-        if (ta) return ta;
-    }
-    if (w.inputEl?.tagName === "TEXTAREA") return w.inputEl;
-    return null;
-}
 
 function setupInternalPrompt(node, box, ipWidget) {
     // 提示词来源只有节点内编辑框（外部提示词端口已删除）：输入同步到 internal_prompt
@@ -2807,92 +2720,8 @@ function setupInternalPrompt(node, box, ipWidget) {
     syncInternal();
 }
 
-function caretCoords(ta) {
-    // 用镜像 div 精确计算 textarea 光标位置（@ 菜单定位在光标后面）
-    const pos = ta.selectionStart ?? ta.value.length;
-    const mirror = document.createElement("div");
-    const cs = getComputedStyle(ta);
-    mirror.style.cssText = `position:fixed;left:-10000px;top:0;visibility:hidden;white-space:pre-wrap;word-break:break-word;` +
-        `font-size:${cs.fontSize};font-family:${cs.fontFamily};line-height:${cs.lineHeight};` +
-        `width:${ta.clientWidth}px;box-sizing:border-box;` +
-        `padding-top:${cs.paddingTop};padding-right:${cs.paddingRight};padding-bottom:${cs.paddingBottom};padding-left:${cs.paddingLeft};` +
-        `border:${cs.borderWidth} ${cs.borderStyle} ${cs.borderColor};`;
-    mirror.textContent = ta.value.slice(0, pos);
-    const mark = document.createElement("span");
-    mark.textContent = "\u200b";
-    mirror.appendChild(mark);
-    document.body.appendChild(mirror);
-    const mr = mark.getBoundingClientRect();
-    const mm = mirror.getBoundingClientRect();
-    const tr = ta.getBoundingClientRect();
-    document.body.removeChild(mirror);
-    return { x: tr.left + (mr.left - mm.left), y: tr.top + (mr.top - mm.top) };
-}
 
-function openMentionMenuAtCaret(node, ta, start, end, query) {
-    const q = (query || "").toLowerCase();
-    const items = collectMentionItems(node).filter((it) => {
-        if (!q) return true;
-        return it.type.toLowerCase().includes(q) || it.name.toLowerCase().includes(q);
-    });
-    if (!items.length) { closeMentionMenu(); return; }
-    closeMentionMenu();
-    mentionState = { ta, start, end, mode: "textarea" };
 
-    const pos = caretCoords(ta);
-    const menu = document.createElement("div");
-    menu.style.cssText = "position:fixed;z-index:10001;background:var(--jz-bg-soft);border:1px solid var(--jz-border);border-radius:8px;max-height:340px;max-width:460px;overflow-y:auto;box-shadow:0 8px 20px rgba(0,0,0,0.5);padding:8px;";
-    menu.style.left = pos.x + "px";
-    menu.style.top = (pos.y + 6) + "px";
-
-    const cols = items.length <= 3 ? items.length : Math.min(5, Math.max(3, Math.ceil(Math.sqrt(items.length))));
-    const grid = document.createElement("div");
-    grid.style.cssText = `display:grid;grid-template-columns:repeat(${cols},74px);gap:8px;`;
-    for (const item of items) {
-        const cell = document.createElement("div");
-        cell.style.cssText = "display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;border-radius:6px;padding:4px;border:1px solid transparent;";
-        const thumb = document.createElement("div");
-        thumb.style.cssText = "width:64px;height:64px;border-radius:5px;border:1px solid var(--jz-border);background:var(--jz-inset);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:26px;";
-        if (item.kind === "image") {
-            const img = document.createElement("img");
-            img.style.cssText = "width:100%;height:100%;object-fit:cover;";
-            img.src = item.path ? `${ASSET_PREVIEW_ENDPOINT}?path=${encodeURIComponent(item.path)}` : "";
-            img.onerror = () => { img.src = JZL_ICON_URL; };
-            thumb.appendChild(img);
-        } else {
-            thumb.textContent = item.kind === "video" ? "🎬" : "🎧";
-        }
-        const typeTag = document.createElement("span");
-        typeTag.style.cssText = "font-size:10px;color:var(--jz-info);line-height:1;";
-        typeTag.textContent = item.type || KIND_LABEL[item.kind] || "";
-        const label = document.createElement("span");
-        label.style.cssText = "font-size:11px;color:var(--jz-text);line-height:1.2;max-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;";
-        label.textContent = item.slotLabel || item.name;
-        cell.append(thumb, typeTag, label);
-        cell.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
-        cell.addEventListener("click", () => chooseMentionText(ta, item));
-        cell.addEventListener("mouseenter", () => { cell.style.border = "1px solid #5b9bd5"; cell.style.background = "var(--jz-bg-raise)"; });
-        cell.addEventListener("mouseleave", () => { cell.style.border = "1px solid transparent"; cell.style.background = "transparent"; });
-        grid.appendChild(cell);
-    }
-    menu.appendChild(grid);
-    document.body.appendChild(menu);
-    mentionMenu = menu;
-}
-
-function chooseMentionText(ta, item) {
-    if (!mentionState || mentionState.mode !== "textarea") return;
-    const { start, end } = mentionState;
-    closeMentionMenu();
-    const token = item.token;
-    const text = ta.value;
-    const next = text.slice(0, start) + token + " " + text.slice(end);
-    ta.value = next;
-    const pos = start + token.length + 1;
-    try { ta.focus(); ta.setSelectionRange(pos, pos); } catch (_) {}
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
-    ta.dispatchEvent(new Event("change"));
-}
 
 function showPromptElements(self) {
     const box = self?.__promptBox;
@@ -3388,7 +3217,6 @@ function renderPromptPanel(c, s, d, node) {
         if (t.includes("clip")) return "clip";
         return "llm";
     };
-    const _BE_LABEL = { llm: "本地LLM", clip: "本地CLIP", online: "在线API" };
     const _BE_VALUE = { llm: "本地LLM [llm]", clip: "本地CLIP [clip]", online: "在线API [api]" };
     const mkBackendCb = (kind, label) => {
         const lab = el("label", "display:flex;align-items:center;gap:6px;font-size:13px;color:var(--descrip-text,var(--jz-text-dim));cursor:pointer;");
@@ -3575,27 +3403,6 @@ function renderPromptPanel(c, s, d, node) {
 
 }
 
-// ── 共用控件：互斥勾选组（每个选项一行：前面名称、后面勾选与说明；点选即切换，不允许全不选）──
-function checkboxGroup(options, value, onChange) {
-    const box = el("div", "display:flex;flex-direction:column;gap:4px;margin-bottom:10px;");
-    const items = [];
-    for (const o of options) {
-        const val = (typeof o === "object" && o && o.value !== undefined) ? String(o.value) : String(o);
-        const txt = (typeof o === "object" && o && o.label) ? String(o.label) : val;
-        const cb = checkboxControl(String(value) === val, txt, (on) => {
-            const i = cb.querySelector("input");
-            if (!on) { if (i) i.checked = true; return; }   // 单选语义：至少保留一项
-            for (const [, b2, v2] of items) {
-                const i2 = b2.querySelector("input");
-                if (i2) i2.checked = (v2 === val);
-            }
-            onChange(val);
-        });
-        items.push([txt, cb, val]);
-        box.append(cb);
-    }
-    return box;
-}
 
 // ── 共用控件：多宫格方框勾选（选中橙色高亮，与节点内勾选框同色系）──
 // BOX_SEL / BOX_IDLE：选中 / 未选中的边框与底色
@@ -4075,8 +3882,19 @@ function renderPromptPresetPanel(c, s, node, d) {
         pvState.textContent = (src ? `${src} · ` : "") + `${v.length} 字` + t;
         pvState.style.color = "var(--jz-ok, #57d977)";
     };
+    // 兜底拉取：正常出片时 execute 回传的 ui 未必送得到（节点输出含视频），后端每次运行都会落一份盘
+    const pullLastPreview = () => {
+        api.fetchApi("/jzl/creator_last_prompt").then((r) => r.json()).then((j) => {
+            const t = j && j.ok ? String(j.text || "") : "";
+            if (!t || node.__jzlLastPrompt) return;   // 已有「本次运行」的内容就不覆盖
+            node.__jzlLastPromptSrc = "上次生成";
+            applyPreview(t, "上次生成");
+        }).catch(() => {});
+    };
     if (node.__jzlLastPrompt) applyPreview(node.__jzlLastPrompt, node.__jzlLastPromptSrc);
+    else pullLastPreview();
     node.__jzlApplyPrompt = applyPreview;
+    node.__jzlPullPreview = pullLastPreview;
 
     btnCopyPv.addEventListener("click", async () => {
         const txt = previewBox.value || "";
@@ -4098,30 +3916,7 @@ function renderPromptPresetPanel(c, s, node, d) {
 
 // 生成模式（全自动 / 审查后）已取消：🎨 视频参数设置 不再提供切换，恒按「🤖 全自动生成」执行。
 
-// 故事风格注释（每条字数保持一致，便于扫读；与运行模式注释同一形式展示）
-// 注意：提示词来源不再提供「故事风格」选项（由 skill 自行决定），此表暂留作后端风格标签扩展的备用映射。
-const STORY_STYLE_TIPS = {
-    // 「禁用风格」只是不做风格侧重，拆解与增强仍会正常执行（不要误当成增强开关）
-    "禁用风格": "不做风格侧重（纯按剧情与镜头偏好），仍会正常拆解与增强",
-    "热血战斗": "适合竞技/武侠/修仙/末世",
-    "悬疑惊悚": "适合推理/恐怖/犯罪/悬疑",
-    "温馨日常": "适合生活/亲情/治愈系",
-    "甜宠爽文": "适合都市/言情/逆袭打脸",
-    "宏大奇观": "适合科幻/奇幻/大场面",
-    "乡土喜乐": "适合乡村/喜剧/民俗生活",
-    "歌神舞台": "适合音乐/舞台/歌舞表演",
-};
 
-// ── Skill 选择（强化层：拆解 / 扩写 / 故事风格）─────────────────────
-// 内置 skill 随插件发布在 skills/jzl_creator/<kind>/；自定义 skill 存 ComfyUI user/jzl_skills_creator/<kind>/
-// （两者都是「短剧创作」专属目录，与 人物替换 / 视频编辑 / 其它导演台完全隔离）
-// 分层：skill 只改「怎么强化」，改不了输出格式与调度指令（强制层永远最后生效）。
-const JZL_SKILL_KEYS = {
-    mode: ["mode_source", "mode_skill"],
-    expand: ["expand_source_mode", "expand_skill"],
-    style: ["style_source", "style_skill"],
-};
-const JZL_SKILL_LABEL = { mode: "拆解 skill", expand: "扩写 skill", style: "故事风格 skill" };
 const JZL_SKILL_CACHE = { mode: null, expand: null, style: null };
 // 「短剧创作」专属 skill 目录（与后端 skills_loader_creator 同源）：
 //   内置 = <插件>/skills/jzl_creator/<kind>/   自定义 = <ComfyUI user>/jzl_skills_creator/<kind>/
@@ -4167,12 +3962,6 @@ export function _jzlSmallBtn(text, title) {
     return b;
 }
 
-// ── 运行参数面板的视觉分组：让「分类 → 子选项」一眼可分 ──
-// 分类 = 卡片（浅底+描边）；子选项 = 卡片内带橙色左条的缩进区。
-function jzlPanelCard() {
-    return el("div", "background:rgba(255,255,255,.025);border:1px solid var(--jz-border);border-radius:8px;"
-        + "padding:12px 12px 4px;margin:0 0 14px;");
-}
 
 /** 可选 chip（带边框的方框勾选，选中橙色高亮）。返回元素，元素上挂 __set(on) 用于外部同步。 */
 function jzlChoiceChip(label, checked, onChange, title, opts) {
@@ -4201,184 +3990,8 @@ function jzlChoiceChip(label, checked, onChange, title, opts) {
     return chip;
 }
 
-/** 子选项区：橙色左条 + 淡色底 + 小标题，与上层「分类」形成清晰层级。 */
-function jzlSubPanel(labelText, hintText) {
-    const box = el("div", "margin:10px 0 12px;padding:8px 12px 2px;border-left:3px solid #f59e0b;"
-        + "background:rgba(245,158,11,.06);border-radius:0 6px 6px 0;");
-    if (labelText) {
-        box.append(el("div", "font-size:12px;font-weight:600;color:var(--jz-warn);margin-bottom:6px;letter-spacing:.02em;", labelText));
-    }
-    if (hintText) {
-        box.append(el("div", "font-size:12px;color:var(--descrip-text,var(--jz-text-dim));line-height:1.7;margin-bottom:8px;white-space:pre-line;", hintText));
-    }
-    return box;
-}
 
-/**
- * 强化层 skill 选择器：内置 / 自定义 + 选择 skill + 导入 + 预览框。
- *
- * bare=true 时只渲染「选择 skill / 导入 / 预览」三件套（调用方已自带 内置/自定义 开关，
- * 例如「故事风格」），避免出现套娃的内置/自定义勾选。
- */
-function skillSelector(kind, s, mark, opts) {
-    const bare = !!(opts && opts.bare);
-    const sk = s.skills || (s.skills = {});
-    const [srcKey, idKey] = JZL_SKILL_KEYS[kind];
-    const label = JZL_SKILL_LABEL[kind] || "skill";
-    const wrap = bare ? el("div", "margin:0 0 4px;") : jzlSubPanel(`本模式的强化设置（${label}）`);
-    const userMode = () => bare || String(sk[srcKey] || "builtin") === "user";
 
-    const row = el("div", "display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;");
-    const customBox = el("div", "");
-
-    let sel, hint, preview, previewBtn;
-    let chipBuiltin = null, chipCustom = null;
-    const sync = () => {
-        const isUser = String(sk[srcKey] || "builtin") === "user";
-        if (chipBuiltin) chipBuiltin.__set(!isUser);
-        if (chipCustom) chipCustom.__set(isUser);
-        customBox.style.display = userMode() ? "" : "none";
-    };
-
-    if (!bare) {
-        chipBuiltin = jzlChoiceChip(`内置 ${label}`, !userMode(), (on) => {
-            if (!on) { sync(); return; }            // 单选语义：不允许全不选
-            sk[srcKey] = "builtin";
-            sync(); mark();
-        }, "使用随插件发布的内置设定词（严格保留现有行为）");
-        chipCustom = jzlChoiceChip("自定义 skill", userMode(), (on) => {
-            if (!on) { sync(); return; }
-            sk[srcKey] = "user";
-            sync(); mark();
-            loadList();
-        }, "使用你自己导入的 skill（下拉选择 / 导入 / 预览）");
-        row.append(chipBuiltin, chipCustom);
-    }
-
-    // 选择 skill（下拉）→ 导入 → 预览框
-    sel = selectControl([], "", (v) => { sk[idKey] = v; mark(); syncPreview(); });
-    const importBtn = _jzlSmallBtn("📥 导入", "上传本地 .txt / .md 作为自定义 skill");
-    const btnRow = el("div", "display:flex;align-items:center;gap:8px;margin:0 0 6px;");
-    previewBtn = _jzlSmallBtn("👁 预览", "查看所选 skill 的完整内容（只读）");
-    btnRow.append(importBtn, previewBtn);
-    hint = el("div", "font-size:12px;color:var(--descrip-text,var(--jz-text-dim));line-height:1.7;margin:0 0 6px;white-space:pre-line;");
-    preview = el("pre", "display:none;margin:0 0 8px;padding:8px 10px;max-height:220px;overflow:auto;"
-        + "background:var(--comfy-input-bg,var(--jz-bg));border:1px solid var(--border-color,var(--jz-border));border-radius:4px;"
-        + "font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;");
-    customBox.append(field("选择 skill", sel), btnRow, hint, preview);
-    wrap.append(row, customBox);
-
-    const syncPreview = () => {
-        const has = !!sk[idKey];
-        previewBtn.disabled = !has;
-        previewBtn.style.opacity = has ? "" : "0.5";
-    };
-
-    const loadList = async (focusId) => {
-        const res = await jzlFetchSkills(kind);
-        const users = (res.items || []).filter((it) => it.source === "user");
-        sel.innerHTML = "";
-        if (!users.length) {
-            const op = el("option", "", "（还没有自定义 skill，点「📥 导入」添加）");
-            op.value = "";
-            sel.append(op);
-            sel.disabled = true;
-            hint.textContent = res.ok
-                ? `存放位置：${(res.dirs && res.dirs.user) || `${CREATOR_USER_SKILL_ROOT}/${kind}`}`
-                : `读取 skill 列表失败：${res.error || "未知错误"}`;
-            sk[idKey] = "";
-            syncPreview();
-            return;
-        }
-        sel.disabled = false;
-        for (const it of users) {
-            const op = el("option", "", it.description ? `${it.name} — ${it.description}` : it.name);
-            op.value = it.id;
-            op.title = it.path || "";
-            sel.append(op);
-        }
-        const wanted = focusId || sk[idKey];
-        if (wanted && users.some((it) => it.id === wanted)) {
-            sk[idKey] = wanted;
-        } else if (userMode() || focusId) {
-            sk[idKey] = users[0].id;      // 选中项已失效 → 落到第一个可用 skill
-        }
-        sel.value = sk[idKey] || users[0].id;
-        hint.textContent = `存放位置：${(res.dirs && res.dirs.user) || `${CREATOR_USER_SKILL_ROOT}/${kind}`}\n`
-            + "skill 只影响「怎么强化」，不会改变输出格式与调度指令。";
-        syncPreview();
-    };
-
-    importBtn.addEventListener("click", () => {
-        const inp = document.createElement("input");
-        inp.type = "file";
-        inp.accept = ".txt,.md,.markdown,text/plain,text/markdown";
-        inp.style.display = "none";
-        inp.addEventListener("change", async () => {
-            const file = (inp.files || [])[0];
-            try { document.body.removeChild(inp); } catch (_) {}
-            if (!file) return;
-            hint.textContent = `正在导入「${file.name}」…`;
-            const res = await jzlImportSkill(kind, file);
-            if (!res || !res.ok) {
-                hint.textContent = `导入失败：${(res && res.error) || "未知错误"}`;
-                return;
-            }
-            JZL_SKILL_CACHE[kind] = res.items || [];
-            sk[srcKey] = "user";
-            sk[idKey] = res.id || "";
-            sync();
-            await loadList(res.id);
-            mark();
-            hint.textContent = `已导入「${res.id.replace(/^user:/, "")}」（已自动选中）`;
-        });
-        document.body.append(inp);
-        inp.click();
-    });
-
-    previewBtn.addEventListener("click", async () => {
-        if (preview.style.display !== "none") { preview.style.display = "none"; return; }
-        const id = sk[idKey];
-        if (!id) return;
-        preview.textContent = "读取中…";
-        preview.style.display = "block";
-        const res = await jzlReadSkill(kind, id);
-        preview.textContent = (res && res.ok) ? res.text : `读取失败：${(res && res.error) || "未知错误"}`;
-    });
-
-    sync();
-    syncPreview();
-    loadList();      // 始终预取列表：用户随时切到「自定义」都能立刻看到下拉内容
-    return wrap;
-}
-
-/** 穿透生成模式：严格对齐 / 自由模式。 */
-function passthroughSelector(s, mark) {
-    const sk = s.skills || (s.skills = {});
-    const wrap = jzlSubPanel("本模式的校验方式");
-    const row = el("div", "display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;");
-    const isFree = () => String(sk.passthrough_mode || "strict") === "free";
-    let chipStrict, chipFree;
-    const sync = () => {
-        const free = isFree();
-        chipStrict.__set(!free);
-        chipFree.__set(free);
-    };
-    chipStrict = jzlChoiceChip("严格对齐", !isFree(), (on) => {
-        if (!on) { sync(); return; }
-        sk.passthrough_mode = "strict"; sync(); mark();
-    }, "提示词必须符合现有格式要求（[SHOT_START] + ===H3_PROMPT===），否则报错终止");
-    chipFree = jzlChoiceChip("自由模式", isFree(), (on) => {
-        if (!on) { sync(); return; }
-        sk.passthrough_mode = "free"; sync(); mark();
-    }, "无任何约束：跳过格式校验，有分段块就按段数生成，没有就整段按 1 段生成");
-    row.append(chipStrict, chipFree);
-    wrap.append(row, el("div", "font-size:12px;color:var(--descrip-text,var(--jz-text-dim));line-height:1.7;margin:0 0 8px;white-space:pre-line;",
-        "严格对齐：必须含 [SHOT_START]…[SHOT_END] 与 ===H3_PROMPT===，否则报错终止。\n"
-        + "自由模式：跳过格式校验；有分段块就按段数生成，没有就整段按 1 段生成。"));
-    sync();
-    return wrap;
-}
 
 function renderSemanticSection(c, s, d) {
     // ── 语义修正（语义桥）：勾选决定开启；内部调用内置副本，不依赖用户另装该节点包 ──
@@ -4598,10 +4211,16 @@ export function renderPrefPanel(c, s, d, node) {
 
     // ── 二次采样（开关 + 设置；不折叠，设置项始终显示；种子与一采共享）──
     normalBox.append(makeSectionTitle("二次采样"));
+    // 未勾选「启用二次采样」时，下面的二采参数整块收起（只留总开关，避免 8 行灯全亮）
+    const secBox = el("div", "");
+    const syncSecBox = () => { secBox.style.display = sec.enabled ? "" : "none"; };
     normalBox.append(field("启用二次采样", checkboxControl(!!sec.enabled,
         "一采后➡️分离latent➡️ 视频latent放大➡️合并latent➡️二次采样",
-        v => { sec.enabled = v; })));
-    normalBox.append(field("运行设备", selectControl(["cuda", "rocm", "cpu"], sec.device || "cuda", v => { sec.device = v; })));
+        v => { sec.enabled = !!v; syncSecBox(); })));
+    // ⚠️ secBox 必须在「启用二次采样」之后入列：放前面会让参数插到开关上方，开关被挤到最底下
+    normalBox.append(secBox);
+    syncSecBox();
+    secBox.append(field("运行设备", selectControl(["cuda", "rocm", "cpu"], sec.device || "cuda", v => { sec.device = v; })));
     // ── latent 放大模型（只读磁盘 latent_upscale_models 目录及其子目录的实时列表：有就是有、没有就是没有）──
     // 列表来自后端 folder_paths.get_filename_list("latent_upscale_models")（含子目录，返回相对路径）；
     // 不提供「自动」项、不做任何硬编码兜底（未下载就不显示）；选中项即存储值（所见即所得）。
@@ -4623,9 +4242,9 @@ export function renderPrefPanel(c, s, d, node) {
         if (m) sec.precision = m[1].toLowerCase();
     });
     if (!upModels.length) { try { upSel.disabled = true; upSel.style.opacity = "0.6"; } catch (_) {} }
-    normalBox.append(field("latent放大模型", upSel));
+    secBox.append(field("latent放大模型", upSel));
     // 精度：仅作为加载精度参数（不再联动清空模型选择——那会把用户的手动选择打回「自动」）
-    normalBox.append(field("精度", selectControl(["fp32", "fp16", "bf16"], sec.precision || "fp32", v => { sec.precision = v; })));
+    secBox.append(field("精度", selectControl(["fp32", "fp16", "bf16"], sec.precision || "fp32", v => { sec.precision = v; })));
 
     // ── Sigmas 模式（单选：调度器 / 自定义）──
     // 调度器=用 调度器+采样步数+降噪系数 生成 sigmas 二采；自定义=直接用下方输入的自定义 sigmas 序列（对齐 1190 ManualSigmas）
@@ -4640,13 +4259,13 @@ export function renderPrefPanel(c, s, d, node) {
         sigModeRow.append(lab);
         return r;
     };
-    normalBox.append(field("Sigmas模式", sigModeRow));
-    normalBox.append(field("K采样器", selectControl(OPTIONS.samplers, sec.sampler || "euler", v => { sec.sampler = v; })));
+    secBox.append(field("Sigmas模式", sigModeRow));
+    secBox.append(field("K采样器", selectControl(OPTIONS.samplers, sec.sampler || "euler", v => { sec.sampler = v; })));
     const fScheduler = field("调度器", selectControl(OPTIONS.schedulers, sec.scheduler || "simple", v => { sec.scheduler = v; }));
     const fSteps = field("采样步数", stepperControl(sec.steps ?? 3, { min: 1, max: 200, step: 1 }, v => { sec.steps = Math.round(v); }));
     const fDenoise = field("降噪系数", stepperControl(sec.denoise ?? 0.3, { min: 0, max: 1, step: 0.05 }, v => { sec.denoise = v; }));
     const fCustom = field("自定义Sigmas", textControl(sec.custom_sigmas || "0.8500, 0.6316, 0.3158, 0.0000", "0.8500, 0.6316, 0.3158, 0.0000", v => { sec.custom_sigmas = v; }));
-    normalBox.append(fScheduler, fSteps, fDenoise, fCustom);
+    secBox.append(fScheduler, fSteps, fDenoise, fCustom);
     const syncSigMode = () => {
         const custom = (sec.sigmas_mode || "scheduler") === "custom";
         // 注意：field 容器是 flex 布局，恢复显示必须显式设回 "flex"（设 "" 会移除 display 声明，
@@ -4689,15 +4308,15 @@ export function renderPrefPanel(c, s, d, node) {
         tilingRow.append(lab);
         tilingCbs.push(cb);
     };
-    normalBox.append(field("空间分块", tilingRow));
+    secBox.append(field("空间分块", tilingRow));
     TILING_MODES.forEach(mkTilingCb);
     const fTileOverlap = field("分块重叠像素", stepperControl(sec.tiling_overlap ?? 128, { min: 0, max: 512, step: 32 }, v => {
         sec.tiling_overlap = Math.max(0, Math.round(v));
     }));
-    normalBox.append(fTileTiles);
-    normalBox.append(fTileOverlap);
+    secBox.append(fTileTiles);
+    secBox.append(fTileOverlap);
     const tilingHint = el("div", "font-size:11px;color:var(--jz-warn);line-height:1.6;margin:-2px 0 8px;", "");
-    normalBox.append(tilingHint);
+    secBox.append(tilingHint);
     const syncTiling = () => {
         const mode = sec.tiling || "关闭";
         // 勾选状态与配置对齐（防其它代码路径改过 sec.tiling）
@@ -4808,9 +4427,9 @@ export function renderPrefPanel(c, s, d, node) {
     // ── 解码 ──
     c.append(makeSectionTitle("解码"));
     // 视频解码固定 XB-BOX 优化版（=原版+显存清理，与 1146 一致）；清理选项完整保留
-    c.append(field("视频解码", el("div", "font-size:13px;color:var(--fg-color,var(--jz-text));padding:6px 10px;background:var(--comfy-input-bg,var(--jz-bg-raise));border:1px solid var(--border-color,var(--jz-border));border-radius:4px;", "XB-BOX - VAE解码（原版优化）")));
+    c.append(field("视频解码", el("div", "font-size:13px;color:var(--descrip-text,var(--jz-text-dim));padding:2px 0;border:none;background:transparent;", "XB-BOX - VAE解码（原版优化）")));
     c.append(field("解码前清理", selectControl(OPTIONS.decodeCleanup, p.decode_cleanup || OPTIONS.decodeCleanup[0], v => { p.decode_cleanup = v; })));
-    c.append(field("音频解码", el("div", "font-size:13px;color:var(--fg-color,var(--jz-text));padding:6px 10px;background:var(--comfy-input-bg,var(--jz-bg-raise));border:1px solid var(--border-color,var(--jz-border));border-radius:4px;", "VAE解码（音频）")));
+    c.append(field("音频解码", el("div", "font-size:13px;color:var(--descrip-text,var(--jz-text-dim));padding:2px 0;border:none;background:transparent;", "VAE解码（音频）")));
 
     // ── ♾️ 无限时长衔接⚠实验性功能（仅「JZL - 🤖 MiniMax-H3无限时长」显示；短剧导演台已移除该功能）──
     // 后端读取 sample_decode.infinite = { enabled, window, audio_no_trim, settle, trim_mode, guide_source, second_guide }
@@ -4997,7 +4616,7 @@ const USAGE_FALLBACK_HTML = `
 <li>生成路径固定为<b>多参考（REF2VA）</b>：图片 = 身份参考、音频 = 音色/配乐/念白参考（严格使用你上传的音频文件）；<b>不存在首尾帧 / 首帧（fl2va）路径</b>。视频未被引用时，视频与视频音轨端口自动关闭（避免音频误入音轨通道）</li>
 </ul>
 <h4 style="margin:10px 0 4px;color:var(--fg-color,var(--jz-text-strong));">四、界面按钮</h4>
-<p style="margin:4px 0;">🎛️ 运行参数设置 ｜ 🎨 视频参数设置 ｜ 📁 参考素材管理 ｜ 🤖 大语言模型配置 ｜ 🎭 采样解码设置 ｜ 🎬 生成视频管理 ｜ ➕ 常用提示词元素 ｜ 🎯 镜头参数预设 ｜ 🎯 参考元素切换 ｜ 📝 节点使用说明</p>
+<p style="margin:4px 0;">🎛️ 运行参数设置 ｜ 🎨 视频参数设置 ｜ 📁 参考素材管理 ｜ 🤖 大语言模型配置 ｜ 🎛️ 采样解码设置 ｜ 🎬 生成视频管理 ｜ ➕ 常用提示词元素 ｜ 🎯 镜头参数预设 ｜ 🎯 参考元素切换 ｜ 📝 节点使用说明</p>
 <p style="margin:4px 0;color:var(--jz-text-dim);">「🎨 视频参数设置」「📝 提示词预设」为「🎬 短剧创作」专用：把画幅 / 像素 / 时长 / 段数、提示词来源与 skill、风格与保存目录收进面板，节点表面更清爽。</p>
 <ul style="padding-left:20px;margin:4px 0;">
 <li><b>保存模式</b>：分段保存（逐段输出接 VHS）/ 拼接保存（合并为一段再输出），仅影响下游 VHS</li>
@@ -5484,7 +5103,6 @@ function buildModal(node, data, panelId) {
     // 头部
     const header = el("div", "padding:20px;border-bottom:1px solid var(--border-color,var(--jz-border));");
     header.append(el("div", "font-size:18px;font-weight:700;color:var(--fg-color,var(--jz-text-strong));", title));
-    header.append(el("div", "font-size:12px;color:var(--descrip-text,var(--jz-text-dim));margin-top:5px;", "根据本地环境配置参数，保存后重新执行节点生效。"));
     dialog.append(header);
 
     // 单面板内容：flex:1 + min-height:0 → 始终占满 dialog 剩余高度，面板之间切换不改变窗口大小
@@ -5568,7 +5186,14 @@ function buildModal(node, data, panelId) {
     const autoSaveCb = el("input", "width:18px;height:18px;accent-color:#f59e0b;cursor:pointer;");
     autoSaveCb.type = "checkbox";
     autoSaveCb.checked = settings.auto_save !== false;
-    autoSaveCb.addEventListener("change", () => { settings.auto_save = autoSaveCb.checked; });
+    // 自动保存开启时改动会实时落盘，「取消」无法回滚 → 只留一个「完成」；关闭时才是「取消 / 保存」
+    const syncFooterBtns = () => {
+        const auto = !!autoSaveCb.checked;
+        cancelBtn.style.display = auto ? "none" : "";
+        saveBtn.textContent = auto ? "✅ 完成" : "💾 保存";
+        saveBtn.title = auto ? "改动已实时保存，点击关闭面板" : "保存配置并关闭面板";
+    };
+    autoSaveCb.addEventListener("change", () => { settings.auto_save = autoSaveCb.checked; syncFooterBtns(); });
     autoSaveRow.append(autoSaveCb, el("span", "", "自动保存"));
     // 字号 A−/A+（全局共享记忆，紧跟「自动保存」后面）；界面缩放 −/＋（整个弹窗本体，不缩放网页）
     const footerZoomRow = jzlBuildZoomRow(dialog);
@@ -5578,6 +5203,7 @@ function buildModal(node, data, panelId) {
     const footerLeft = el("div", "display:flex;align-items:center;gap:16px;margin-right:auto;flex-wrap:wrap;");
     footerLeft.append(autoSaveRow, footerZoomRow, footerUIRow);
     footer.append(footerLeft, cancelBtn, saveBtn);
+    syncFooterBtns();
     // 「清除」按钮（仅参考素材管理面板显示）：一键清空所有素材，需二次弹窗确认
     if (panelId === "assets") {
         const clearBtn = el("button", "background:var(--jz-tint-error);color:var(--jz-error);border:1px solid #a44;border-radius:4px;padding:8px 18px;font-size:14px;font-weight:600;cursor:pointer;", "🗑 清除");
@@ -5623,7 +5249,7 @@ function buildModal(node, data, panelId) {
         try {
             await saveManager(node, settings);
             if (!silent) notify("配置已保存，重新执行节点生效");
-            // 只有「引用资产设置」面板才需要实时刷新资产窗/提示词着色，其余面板只存不刷（避免卡顿）
+            // 只有「参考素材管理」面板才需要实时刷新资产窗/提示词着色，其余面板只存不刷（避免卡顿）
             if (refreshAssets) notifyAssetsChanged(node);
             return true;
         } catch (e) {
@@ -5632,11 +5258,12 @@ function buildModal(node, data, panelId) {
         }
     };
     saveBtn.addEventListener("click", async () => {
+        const auto = !!autoSaveCb.checked;
         saveBtn.disabled = true;
-        saveBtn.textContent = "保存中…";
-        const ok = await doSave(false, panelId === "assets");
+        saveBtn.textContent = auto ? "完成中…" : "保存中…";
+        const ok = await doSave(auto, panelId === "assets");   // 自动保存模式：静默保存，不弹「已保存」
         if (ok) close();
-        else { saveBtn.disabled = false; saveBtn.textContent = "💾 保存"; }
+        else { saveBtn.disabled = false; syncFooterBtns(); }
     });
 
     // 自动保存：控件 change 后防抖保存（降低频繁整包 POST 的卡顿）。
@@ -5714,13 +5341,14 @@ app.registerExtension({
             const buttons = isMini
                 ? PANEL_BUTTONS.filter((b) => b.widget !== "btn_save" && b.widget !== "btn_pref")
                 : (isShortDrama
-                    // 🎬 短剧创作：第一排 2 个（各占半排）+ 第二排 4
+                    // 🎬 短剧创作：第一排 2 个（各占半排：视频参数设置 + 参考素材管理）；
+                    // 第二排 4 个（大语言模型配置 / 提示词预设 / 采样解码设置 / 生成视频管理）
                     // 「参考元素切换」已移到提示词行的小按钮（显示切换）；「常用提示词元素」「节点使用说明」「运行参数设置」已移除
                     ? [
                         { widget: "btn_video_params", label: "🎨 视频参数设置", panel: "video_params", span: 2 },
-                        { widget: "btn_prompt_preset", label: "📝 提示词预设", panel: "prompt_preset", span: 2 },
-                        _btnOf("btn_assets"),
+                        { ...(_btnOf("btn_assets") || {}), span: 2 },
                         _btnOf("btn_prompt"),
+                        { widget: "btn_prompt_preset", label: "📝 提示词预设", panel: "prompt_preset" },
                         _btnOf("btn_pref"),
                         { widget: "btn_video_manager", label: "🎬 生成视频管理", panel: "video_manager" },
                     ].filter(Boolean)
@@ -5742,31 +5370,35 @@ app.registerExtension({
             // + 下游（除剧本文本端口：已处理剧本/已拆解剧本链路保活）：切到这些模式只跑 LLM 文本处理，
             // 不触发上游模型加载/参考编码、不让下游编码/采样空跑；切回其它模式自动恢复。
             try {
+                // 「仅提示词生成」优先于 run_mode：勾选了就恒静音，避免下面的 run_mode 联动把它又恢复成活跃
+                const _textOnlyOn = () => {
+                    try {
+                        const w = (self.widgets || []).find((x) => x.name === "manager_settings");
+                        const cfg = w ? JSON.parse(readWidgetValue(w) || "{}") : {};
+                        return !!cfg.text_only;
+                    } catch (_) { return false; }
+                };
+                const _applyPureMute = (rmVal) => {
+                    if (_textOnlyOn()) { jzlSetPurePromptMute(self, true); return; }
+                    const _rw = (self.widgets || []).find((w) => w.name === "run_mode");
+                    const _cur = (rmVal !== undefined && rmVal !== null && String(rmVal).trim() !== "")
+                        ? String(rmVal).trim()
+                        : String(_rw?.value != null ? _rw.value : "").trim();
+                    jzlSetPurePromptMute(self, JZL_PURE_TEXT_MODES.has(jzlNormalizeRunMode(_cur)));
+                };
                 const _rmW = (self.widgets || []).find((w) => w.name === "run_mode");
                 if (_rmW) {
                     const _origRmCb = _rmW.callback;
                     _rmW.callback = function (val) {
                         _origRmCb?.apply?.(this, arguments);
-                        try {
-                            // 以 widget 当前值判断（val 参数在某些 ComfyUI 版本可能为空/不一致，兜底取 _rmW.value）
-                            const _cur = (val !== undefined && val !== null && String(val).trim() !== "")
-                                ? String(val).trim()
-                                : String(_rmW.value != null ? _rmW.value : "").trim();
-                            jzlSetPurePromptMute(self, JZL_PURE_TEXT_MODES.has(jzlNormalizeRunMode(_cur)));
-                        } catch (_e) {}
+                        try { _applyPureMute(val); } catch (_e) {}
                     };
                 }
                 // 值恢复（configure / 图加载）后按当前模式执行一次
-                setTimeout(() => {
-                    try {
-                        const _rw = (self.widgets || []).find((w) => w.name === "run_mode");
-                        if (_rw) jzlSetPurePromptMute(self, JZL_PURE_TEXT_MODES.has(jzlNormalizeRunMode(String(_rw.value || ""))));
-                    } catch (_e) {}
-                }, 300);
+                setTimeout(() => { try { _applyPureMute(); } catch (_e) {} }, 300);
             } catch (_e) {}
 
             // 1. 隐藏内部存储 widget（internal_prompt）与旧 mode
-            const vcWidget = (self.widgets || []).find((w) => w.name === "video_count");
             const ipWidget = (self.widgets || []).find((w) => w.name === "internal_prompt");
             // 🎬 短剧导演台：运行模式 / 故事风格 / 故事名称 / 生成详情 / 画幅比例~生成数量 全部移入面板 → 节点表面隐藏
             const hiddenNames = isShortDrama
@@ -5894,7 +5526,6 @@ app.registerExtension({
                         : (_isCustSig ? Math.max(1, _custSigN - 1) : (sd.steps ?? 4));
                     // SelfLift 模式下二采被跳过（SelfLift 自身即渐进分辨率采样），显示上要说清
                     const secOn = !sec.enabled ? "关闭" : (_isSL ? "跳过(SelfLift)" : "开启");
-                    const seedMode = String(sd.seed_mode || sd.seed_control || "randomize");
                     // 种子以字符串保存（可超 2^53，Number() 会丢精度）→ 直接按字符串显示
                     const _sTxt = (v) => (v === undefined || v === null || v === "") ? "" : String(v);
                     const sampSeed = _sTxt(sd.seed);
@@ -5923,7 +5554,8 @@ app.registerExtension({
                                 if (!sid && !self.__jzlSkillListReq) {
                                     // 首次还没拿到列表：拉一次后重绘（只拉一次，避免反复请求）
                                     self.__jzlSkillListReq = true;
-                                    jzlFetchSkills("mode").then(() => { try { self.__jzlUpdateInfo?.(); } catch (_) {} });
+                                    jzlFetchSkills("mode").then(() => { try { self.__jzlUpdateInfo?.(); } catch (_) {} })
+                                        .catch(() => {});
                                 }
                                 sid = sid || "默认";
                             }
@@ -6128,9 +5760,9 @@ app.registerExtension({
             self.__jzlKillGhost = killGhost;
             [0, 150, 500, 1200].forEach((d) => setTimeout(killGhost, d));
 
-            // 资产显示窗（缩略图墙，点击插入 @引用；自动换行，多行时节点同步增高）
+            // 参考素材显示窗（缩略图墙，点击插入 @引用；自动换行，多行时节点同步增高）
             // 高度上限 180px：超出后**本窗自己滚动**（避免素材一多就把整个节点顶高、也不给节点加滚动条）
-            const windowTitle = el("div", "flex:0 0 auto;font-size:12px;color:var(--jz-text-dim);margin-top:2px;", "📁 资产显示窗（点击插入）");
+            const windowTitle = el("div", "flex:0 0 auto;font-size:12px;color:var(--jz-text-dim);margin-top:2px;", "📁 参考素材显示窗（点击插入）");
             const windowBox = el("div", "min-height:30px;max-height:180px;overflow-y:auto;overflow-x:hidden;flex:0 0 auto;scrollbar-width:thin;");
             enableWheelScroll(windowBox);   // Nodes 2.0：滚轮归本窗
             const resizeNodeForContent = () => {
@@ -6362,7 +5994,7 @@ app.registerExtension({
                 };
             }
 
-            // 缓存资产名并渲染资产显示窗；内部提示词重新渲染成着色 token 并同步到 internal_prompt
+            // 缓存资产名并渲染参考素材显示窗；内部提示词重新渲染成着色 token 并同步到 internal_prompt
             const refreshAssets = () => {
                 renderAssetWindow(windowBox, self.__promptBox, self);
                 // 用 internal_prompt 持久值作为来源重渲染（配置恢复晚于 loadManager 时也能正确着色，修复刷新后无缩略图）
@@ -6376,7 +6008,7 @@ app.registerExtension({
             };
 
             // 生成详情只读显示：监听原生参数 widget（画幅/MP/时长/段数）变化后联动刷新
-            const updateDisplay = () => {
+            const _updateDisplay = () => {
                 const gv = (nm) => {
                     const w = (self.widgets || []).find((x) => x.name === nm);
                     return w ? readWidgetValue(w) : null;
@@ -6420,7 +6052,6 @@ app.registerExtension({
                 const tfs = (flo * cntLo === fhi * cntHi) ? `${flo * cntLo}` : `${flo * cntLo}~${fhi * cntHi}`;
                 const ts = (dlo * cntLo === dhi * cntHi) ? `${dlo * cntLo}` : `${dlo * cntLo}~${dhi * cntHi}`;
                 const disp = (self.widgets || []).find((x) => x.name === "display_info");
-                if (!disp) return;
                 let out = `分辨率：${W}x${H}丨每段时长：${ds}s丨每段帧数：${fs}丨共计段数：${cntTxt}丨总帧数：${tfs}丨总时长：${ts}秒`;
                 // ♾️ 无限时长：段 2+ 的**生成时长 = 设定时长 + 段首衔接跑道**（跑道 = 窗口 + 过渡，成片裁掉）
                 //    ⇒ 落盘时长 = 设定时长（节点的每个数值都按「落盘」显示，不再扣减）。
@@ -6480,10 +6111,23 @@ app.registerExtension({
                         + ` 丨 LLM模式：${_hv(_be)} 丨 语义修正：${_hv(_sb ? "开" : "关")}`;
                     out = rowHtml.replace(/<[^>]+>/g, "");   // 节点表面 display_info 用纯文本
                 }
-                setWidgetValue(disp, out);
+                if (disp) setWidgetValue(disp, out);
                 if (self.__jzlParamRow) self.__jzlParamRow.innerHTML = rowHtml;
             };
+            // 兜底：任何异常都不许让「生成参数」行静默消失（以前异常会把三行一起留空）
+            const updateDisplay = () => {
+                try { _updateDisplay(); } catch (e) {
+                    try {
+                        if (self.__jzlParamRow) {
+                            self.__jzlParamRow.textContent = `生成参数：读取失败（${(e && e.message) || e}）`;
+                        }
+                    } catch (_) {}
+                }
+            };
             self.__jzlUpdateDisplay = updateDisplay;   // 设置面板保存后由 saveManager 触发刷新
+            // 创建即先填一次（用 schema 默认值），widget 值恢复时 watchChange 会再刷 → 打开就是满的，不闪
+            try { updateDisplay(); } catch (_) {}
+            try { updateInfo(); } catch (_) {}
             const watchChange = (nm) => {
                 const w = (self.widgets || []).find((x) => x.name === nm);
                 if (!w) return;
@@ -6524,16 +6168,22 @@ app.registerExtension({
                 // ⭐ 段数 widget 自愈：旧工作流可能把下拉用的「生成N段」存进了短剧导演台的数值输入
                 // → ComfyUI 校验会拒绝整个 prompt。加载时静默归一化为该 widget 的合法形态。
                 try { healVideoCountWidget(self); } catch (_) {}
-                cacheAssets(self, data.settings);
+                try { cacheAssets(self, data.settings); } catch (_) {}
                 try { applyStyleLabels(data.story_style_labels); } catch (_) {}
                 // 恢复「参考元素切换」保存的状态（显示引用/纯文本），刷新不丢失
-                self.__jzlAlignMode = (data?.settings && data.settings.align_mode === "text") ? "text" : "ref";
+                try { self.__jzlAlignMode = (data?.settings && data.settings.align_mode === "text") ? "text" : "ref"; } catch (_) {}
                 // 恢复「仅提示词生成」保存的勾选状态 → 同步静音上下游（刷新不丢失）
                 try { self.__jzlSetTextOnly?.(!!(data?.settings && data.settings.text_only)); } catch (_) {}
-                updateDisplay();
-                refreshAssets();
-                updateInfo();
+                // 三行摘要与资产窗各自独立兜底：任何一个失败都不许拖累另外两个（否则行会整片留空）
+                try { updateDisplay(); } catch (_) {}
+                try { refreshAssets(); } catch (_) {}
+                try { updateInfo(); } catch (_) {}
             }).catch(() => {});
+            // 兜底刷新：loadManager 异常/竞态（configure 尚未恢复 manager_settings）时，稍后再刷一次
+            [600, 1500].forEach((ms) => setTimeout(() => {
+                try { updateDisplay(); } catch (_) {}
+                try { updateInfo(); } catch (_) {}
+            }, ms));
             self.__jzlRefresh = refreshAssets;  // 弹窗保存资产后实时刷新本节点
             // 提交前自愈钩子（由 graphToPrompt 包装调用）：段数 widget 形态归一化
             self.healVideoCount = () => { try { return healVideoCountWidget(self); } catch (_) { return false; } };
@@ -6587,6 +6237,34 @@ app.registerExtension({
                 } catch (_) {}
                 return r;
             };
+
+            // 兜底②：直接监听「executed」事件。若 onExecuted 被其它扩展覆盖/未触发，
+            // 也从原始事件里取 ui 的 jzl_creator_prompt → 保证「预览提示词」正常出片后一定有内容。
+            try {
+                api.addEventListener("executed", (ev) => {
+                    try {
+                        const dt = ev?.detail || {};
+                        if (dt.node == null || String(dt.node) !== String(self.id)) return;
+                        const out = dt.output || {};
+                        const v = out.jzl_creator_prompt;
+                        const pv = Array.isArray(v) ? v[0] : v;
+                        if (pv === undefined || pv === null || String(pv) === "") return;
+                        self.__jzlLastPrompt = String(pv);
+                        self.__jzlLastPromptSrc = "本次运行";
+                        self.__jzlLastPromptTime = new Date().toLocaleTimeString();
+                        try { self.__jzlApplyPrompt?.(self.__jzlLastPrompt, "本次运行"); } catch (_) {}
+                    } catch (_) {}
+                });
+            } catch (_) {}
+            // 兜底③：队列跑完（executing 传 null）→ 若本次 ui 没送到，从后端补拉预览提示词
+            try {
+                api.addEventListener("executing", (ev) => {
+                    const n = ev?.detail;
+                    if (n === null || n === undefined) {
+                        setTimeout(() => { try { self.__jzlPullPreview?.(); } catch (_) {} }, 400);
+                    }
+                });
+            } catch (_) {}
 
             // 节点最小宽度 600：min_width 在新版前端可能不生效（只在拖动时 clamp，初始化/加载不撑宽），
             // 这里主动兜底锁定：创建 / 工作流加载 / 缩放 / 拖拽后都检查，宽度 < 600 一律拉回 600
@@ -6747,855 +6425,9 @@ app.registerExtension({
     },
 });
 
-// ── 🎬 生成视频查看器（独立节点 DOM）────────────────────────
-// 画布内 2 列多宫格预览 output/jzl/{故事名} 视频（点击预览播放）+ 顶部
-// 「📋 复制剧本 / 📖 编辑剧本（放大编辑）」。
-// 0 个物理输入端口：自动识别 = 跟随同图「短剧导演台Max」的「故事名称」→ 同名文件夹；
-// 剧本 = 直接读盘 output/jzl/{故事名}/第N次生成/故事拆解/ 最后一次生成文件（后端 /jzl/story_latest_script）。
-// ── 「输出目录」内置文件浏览器（跨环境：浏览/进入/下载/删除/在线编辑文本）──
-// 后端接口 /jzl/fs_list|fs_download|fs_delete|fs_read|fs_write|fs_open（沙箱限制在 output/jzl）。
-// ── 文件预览弹窗（图片/视频/音频/文本；点击文件名触发）──
-function openFilePreview(rel, name, ext) {
-    document.querySelectorAll(".jzl-fspreview").forEach((m) => m.remove());
-    const _u = (inline) => {
-        const q = `/jzl/fs_download?path=${encodeURIComponent(rel)}${inline ? "&inline=1" : ""}`;
-        return (api && api.apiURL) ? api.apiURL(q) : q;
-    };
-    const mkBtn = (label, bg, fg) => el("button", `height:26px;padding:0 10px;border-radius:5px;border:1px solid #5b9bd5;background:${bg || "var(--jz-border)"};color:${fg || "var(--jz-text-strong)"};font-size:12px;cursor:pointer;`, label);
-    const overlay = el("div", "position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:100001;display:flex;align-items:center;justify-content:center;overflow:auto;");
-    overlay.classList.add("jzl-fspreview");
-    const box = el("div", "max-width:94vw;max-height:92vh;background:var(--jz-bg);border:1px solid var(--jz-border);border-radius:8px;display:flex;flex-direction:column;padding:10px;box-sizing:border-box;box-shadow:0 8px 40px rgba(0,0,0,.6);");
-    const head = el("div", "display:flex;align-items:center;gap:8px;margin-bottom:8px;");
-    head.appendChild(el("span", "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--jz-text-strong);", name));
-    const dl = mkBtn("⬇️ 下载", "var(--jz-accent-bg)", "#cfe3f7");
-    dl.addEventListener("click", () => window.open(_u(false), "_blank"));
-    const close = mkBtn("关闭");
-    close.addEventListener("click", () => overlay.remove());
-    head.append(dl, close);
-    box.appendChild(head);
-    const body = el("div", "flex:1 1 auto;min-height:0;max-height:84vh;overflow:auto;display:flex;align-items:center;justify-content:center;background:var(--jz-inset);border-radius:6px;padding:6px;box-sizing:border-box;");
-    box.appendChild(body);
-    overlay.appendChild(box);
-    document.body.appendChild(overlay);
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
 
-    const imgExt = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "svg"];
-    const vidExt = ["mp4", "webm", "mov", "mkv", "m4v"];
-    const audExt = ["mp3", "wav", "m4a", "flac", "ogg", "aac"];
-    const txtExt = ["txt", "json", "md", "csv", "srt", "log"];
-    if (imgExt.includes(ext)) {
-        const im = el("img", "max-width:90vw;max-height:82vh;object-fit:contain;");
-        im.src = _u(true);
-        im.onerror = () => { body.textContent = "❌ 图片加载失败"; };
-        body.appendChild(im);
-    } else if (vidExt.includes(ext)) {
-        const v = document.createElement("video");
-        v.controls = true;
-        v.autoplay = true;
-        v.style.cssText = "max-width:90vw;max-height:82vh;outline:none;background:#000;";
-        v.src = _u(true);
-        v.onerror = () => { body.textContent = "❌ 视频无法播放（浏览器可能不支持该编码，可下载后用播放器打开）"; };
-        body.appendChild(v);
-    } else if (audExt.includes(ext)) {
-        const a = document.createElement("audio");
-        a.controls = true;
-        a.autoplay = true;
-        a.style.cssText = "width:min(680px,86vw);";
-        a.src = _u(true);
-        body.appendChild(a);
-    } else if (txtExt.includes(ext)) {
-        body.style.alignItems = "flex-start";
-        body.style.justifyContent = "flex-start";
-        const pre = el("pre", "margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.6;color:var(--jz-text);width:100%;");
-        pre.textContent = "加载中…";
-        body.appendChild(pre);
-        api.fetchApi(`/jzl/fs_read?path=${encodeURIComponent(rel)}`)
-            .then((r) => r.json())
-            .then((d) => { pre.textContent = (d && d.ok) ? (d.text || "") : ("❌ " + ((d && d.error) || "读取失败")); })
-            .catch((e) => { pre.textContent = "❌ 读取失败：" + ((e && e.message) || e); });
-    } else {
-        body.textContent = "该文件类型不支持在线预览，请点「⬇️ 下载」。";
-    }
-}
 
-function openOutputBrowser(startRel) {
-    document.querySelectorAll(".jzl-fsbrowser").forEach((m) => m.remove());
-    const fmtSize = (n) => {
-        n = Number(n) || 0;
-        if (n < 1024) return n + " B";
-        if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
-        if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
-        return (n / 1073741824).toFixed(2) + " GB";
-    };
-    const fmtTime = (t) => { try { const d = new Date((Number(t) || 0) * 1000); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; } catch (_) { return ""; } };
-    let cur = String(startRel || "").replace(/^\/+|\/+$/g, "");
-    let parent = "";
-    const picked = new Set();   // 勾选的文件（rel）→ 批量打包下载；切目录后保留
-    const mkBtn = (label, bg, fg) => el("button", `flex:0 0 auto;height:26px;padding:0 10px;border-radius:5px;border:1px solid #5b9bd5;background:${bg || "var(--jz-border)"};color:${fg || "var(--jz-text-strong)"};font-size:12px;cursor:pointer;`, label);
-    const overlay = el("div", "position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:100000;display:flex;align-items:center;justify-content:center;overflow:auto;");
-    overlay.classList.add("jzl-fsbrowser");
-    const box = el("div", "width:880px;max-width:94vw;max-height:92vh;background:var(--comfy-menu-bg,#242424);border:1px solid var(--jz-border);border-radius:8px;display:flex;flex-direction:column;padding:12px;box-sizing:border-box;box-shadow:0 8px 40px rgba(0,0,0,.5);");
-    const head = el("div", "display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;");
-    head.appendChild(el("span", "font-size:14px;font-weight:600;color:var(--jz-text-strong);white-space:nowrap;", "📁 输出目录"));
-    const pathBox = el("span", "flex:1 1 140px;min-width:0;font-size:12px;color:var(--jz-ok);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", "");
-    const upBtn = mkBtn("⬆️ 上级");
-    const refreshBtn2 = mkBtn("🔄 刷新");
-    const sysBtn = mkBtn("🖥️ 资源管理器", "var(--jz-accent-bg)", "#cfe3f7");
-    sysBtn.title = "在服务器本机用系统文件管理器打开（仅桌面环境；云机/无桌面会提示，请直接用下方列表浏览）";
-    const closeBtn = mkBtn("关闭");
-    head.append(pathBox, upBtn, refreshBtn2, sysBtn, closeBtn);
-    // 批量下载条（勾选框在同一排右侧）：勾选文件 → 打包成一个 zip 下载（云机不用装任何东西）
-    const batchRow = el("div", "display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid #3a4a5a;border-radius:5px;background:var(--jz-panel-2);");
-    const selAllCb = document.createElement("input");
-    selAllCb.type = "checkbox";
-    selAllCb.style.cssText = "flex:0 0 auto;width:14px;height:14px;cursor:pointer;accent-color:#5b9bd5;";
-    selAllCb.title = "全选 / 取消全选（本目录所有文件）";
-    const selLabel = el("span", "flex:0 0 auto;font-size:12px;color:var(--jz-info);cursor:pointer;", "全选本目录");
-    const countLabel = el("span", "flex:1 1 auto;min-width:0;font-size:12px;color:var(--jz-ok);", "已选 0 个文件");
-    const clearBtn = mkBtn("✖️ 清空");
-    const zipBtn = mkBtn("⬇️ 批量下载（打包 zip）", "#2f6b46", "#dff5e6");
-    zipBtn.title = "把勾选的文件打包成一个 zip 下载（视频不重复压缩，只做拷贝）";
-    batchRow.append(selAllCb, selLabel, countLabel, clearBtn, zipBtn);
-    box.appendChild(head);
-    box.appendChild(batchRow);
-    const list = el("div", "flex:1 1 auto;overflow-y:auto;min-height:140px;border:1px solid var(--jz-border);border-radius:5px;background:var(--jz-bg);padding:6px;");
-    box.appendChild(list);
-    box.appendChild(el("div", "font-size:11px;color:var(--jz-text-dim);margin-top:6px;white-space:pre-wrap;", "勾选文件后可「批量下载」成一个 zip；文本文件（.txt/.json/.md/.csv/.srt/.log）可在线「编辑」并保存；点文件名可预览。云机无需系统文件管理器。"));
-    overlay.appendChild(box);
-    document.body.appendChild(overlay);
 
-    let visibleFiles = [];   // 当前目录的文件（供全选 / 计数）
-    const rowChecks = new Map();  // rel → checkbox（全选/清空时直接改 DOM，不重新拉目录）
-    const syncSel = () => {
-        const n = picked.size;
-        countLabel.textContent = `已选 ${n} 个文件`;
-        zipBtn.style.opacity = n ? "1" : "0.55";
-        zipBtn.disabled = n === 0;
-        const allOn = visibleFiles.length > 0 && visibleFiles.every((f) => picked.has(f.rel));
-        selAllCb.checked = allOn;
-        selAllCb.indeterminate = !allOn && visibleFiles.some((f) => picked.has(f.rel));
-        clearBtn.style.opacity = n ? "1" : "0.55";
-        clearBtn.disabled = n === 0;
-        rowChecks.forEach((cb, rel) => { cb.checked = picked.has(rel); });
-    };
-    selLabel.addEventListener("click", () => selAllCb.click());
-    selAllCb.addEventListener("change", () => {
-        if (selAllCb.checked) visibleFiles.forEach((f) => picked.add(f.rel));
-        else visibleFiles.forEach((f) => picked.delete(f.rel));
-        syncSel();
-    });
-    clearBtn.addEventListener("click", () => { picked.clear(); syncSel(); });
-    zipBtn.addEventListener("click", () => {
-        const paths = Array.from(picked);
-        if (!paths.length) { notify("请先勾选要下载的文件", "warning"); return; }
-        // 表单 POST 让浏览器自己把响应落盘（不占内存、支持几百 MB 的成片）
-        const action = (api && api.apiURL) ? api.apiURL("/jzl/fs_zip") : "/jzl/fs_zip";
-        const form = document.createElement("form");
-        form.method = "POST";
-        form.action = action;
-        form.style.display = "none";
-        const inp = document.createElement("input");
-        inp.type = "hidden";
-        inp.name = "paths";
-        inp.value = JSON.stringify(paths);
-        form.appendChild(inp);
-        document.body.appendChild(form);
-        form.submit();
-        setTimeout(() => form.remove(), 2000);
-        notify(`⬇️ 正在打包 ${paths.length} 个文件，完成后浏览器会自动下载…`, "success");
-    });
-    syncSel();   // 初始态：未选任何文件 → 批量按钮置灰
 
-    const load = async (keepScroll) => {
-        if (!keepScroll) list.textContent = "加载中…";
-        let data = {};
-        try {
-            const r = await api.fetchApi(`/jzl/fs_list?path=${encodeURIComponent(cur)}`);
-            data = await r.json().catch(() => ({}));
-        } catch (e) { list.textContent = "❌ 加载失败：" + ((e && e.message) || e); return; }
-        if (!data || !data.ok) { list.textContent = "❌ " + ((data && data.error) || "无法读取目录"); return; }
-        cur = data.rel || "";
-        parent = data.parent || "";
-        pathBox.textContent = "output/jzl/" + (cur ? cur + "/" : "");
-        list.innerHTML = "";
-        visibleFiles = data.files || [];
-        rowChecks.clear();
-        for (const dd of data.dirs || []) {
-            const row = el("div", "display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:4px;cursor:pointer;");
-            row.addEventListener("mouseenter", () => { row.style.background = "#242424"; });
-            row.addEventListener("mouseleave", () => { row.style.background = ""; });
-            row.append(el("span", "flex:0 0 auto;font-size:13px;color:var(--jz-warn);", "📁"),
-                el("span", "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--jz-text);", dd.name),
-                el("span", "flex:0 0 auto;font-size:11px;color:#666;", fmtTime(dd.mtime)));
-            row.addEventListener("click", () => { cur = dd.rel; load(); });
-            list.appendChild(row);
-        }
-        for (const ff of data.files || []) {
-            const row = el("div", "display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:4px;");
-            // 勾选框（在文件最前面）→ 批量打包下载
-            const cb = document.createElement("input");
-            cb.type = "checkbox";
-            cb.style.cssText = "flex:0 0 auto;width:14px;height:14px;cursor:pointer;accent-color:#5b9bd5;";
-            cb.title = "勾选后可「⬇️ 批量下载（打包 zip）」";
-            cb.checked = picked.has(ff.rel);
-            cb.addEventListener("mousedown", (e) => e.stopPropagation());
-            cb.addEventListener("change", () => {
-                if (cb.checked) picked.add(ff.rel); else picked.delete(ff.rel);
-                syncSel();
-            });
-            rowChecks.set(ff.rel, cb);
-            const icon = ff.ext === "mp4" ? "🎬" : (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ff.ext) ? "🖼️" : (["txt", "json", "md", "csv", "srt", "log"].includes(ff.ext) ? "📄" : "📦"));
-            const nameEl = el("span", "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--jz-text);cursor:pointer;", ff.name);
-            nameEl.title = "点击预览（图片/视频/音频/文本）";
-            nameEl.addEventListener("click", () => openFilePreview(ff.rel, ff.name, ff.ext));
-            row.append(cb,
-                el("span", "flex:0 0 auto;font-size:13px;", icon),
-                nameEl,
-                el("span", "flex:0 0 auto;font-size:11px;color:var(--jz-text-dim);", fmtSize(ff.size)),
-                el("span", "flex:0 0 auto;font-size:11px;color:#666;", fmtTime(ff.mtime)));
-            const dl = mkBtn("⬇️ 下载", "var(--jz-accent-bg)", "#cfe3f7");
-            dl.addEventListener("click", () => { const u = `/jzl/fs_download?path=${encodeURIComponent(ff.rel)}`; window.open((api && api.apiURL) ? api.apiURL(u) : u, "_blank"); });
-            row.appendChild(dl);
-            if (["txt", "json", "md", "csv", "srt", "log"].includes(ff.ext)) {
-                const ed = mkBtn("✏️ 编辑");
-                ed.addEventListener("click", async () => {
-                    try {
-                        const rr = await api.fetchApi(`/jzl/fs_read?path=${encodeURIComponent(ff.rel)}`);
-                        const rd = await rr.json().catch(() => ({}));
-                        if (!rd || !rd.ok) { notify((rd && rd.error) || "读取失败", "error"); return; }
-                        openTextZoomEditor("📄 " + ff.name, () => rd.text || "", async (text) => {
-                            try {
-                                const wr = await api.fetchApi("/jzl/fs_write", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: ff.rel, text: text || "" }) });
-                                const wd = await wr.json().catch(() => ({}));
-                                notify(wd && wd.ok ? "✅ 已保存" : ("❌ " + ((wd && wd.error) || "保存失败")), wd && wd.ok ? "success" : "error");
-                            } catch (e2) { notify("保存失败：" + ((e2 && e2.message) || e2), "error"); }
-                        }, null);
-                    } catch (e) { notify("读取失败：" + ((e && e.message) || e), "error"); }
-                });
-                row.appendChild(ed);
-            }
-            const del = mkBtn("🗑 删除", "#7a2a2a", "#ffd0d0");
-            del.addEventListener("click", async () => {
-                if (!window.confirm(`确定删除「${ff.name}」？此操作不可恢复。`)) return;
-                try {
-                    const rr = await api.fetchApi("/jzl/fs_delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: ff.rel }) });
-                    const rd = await rr.json().catch(() => ({}));
-                    if (rd && rd.ok) { picked.delete(ff.rel); notify("🗑 已删除 " + ff.name, "success"); load(); }
-                    else notify((rd && rd.error) || "删除失败", "error");
-                } catch (e) { notify("删除失败：" + ((e && e.message) || e), "error"); }
-            });
-            row.appendChild(del);
-            list.appendChild(row);
-        }
-        if (!(data.dirs || []).length && !(data.files || []).length) {
-            list.appendChild(el("div", "font-size:12px;color:var(--jz-text-dim);padding:8px;", "（空目录）"));
-        }
-        syncSel();
-    };
 
-    upBtn.addEventListener("click", () => { cur = parent; load(); });
-    refreshBtn2.addEventListener("click", () => load());
-    sysBtn.addEventListener("click", async () => {
-        try {
-            const r = await api.fetchApi("/jzl/fs_open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: cur }) });
-            const data = await r.json().catch(() => ({}));
-            if (data && data.ok) notify("🖥️ 已在本机打开文件夹", "success");
-            else notify((data && data.error) || "无法打开（云机请用列表浏览）", "error");
-        } catch (e) { notify("无法打开：" + ((e && e.message) || e), "error"); }
-    });
-    closeBtn.addEventListener("click", () => overlay.remove());
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
-    load();
-}
 
-function setupVideoViewerNode(self) {
-    // socketless story_name widget：隐藏 + 持久化「当前故事」（自动识别/手动选择时写入）
-    const _storyW = (self.widgets || []).find((x) => x.name === "story_name");
-    for (const w of self.widgets || []) {
-        if (!w) continue;
-        if ((w.name || "") === "story_name") {
-            w.hidden = true;
-            if (!w.options) w.options = {};
-            w.options.hidden = true;
-            w.computeSize = () => [0, -4];
-        }
-    }
-    // Nodes 2.0：同上的刷新（仅改可见性数据不会立刻重渲染）
-    try { if (Array.isArray(self.widgets)) self.widgets = self.widgets.slice(); } catch (_) {}
-    try { self.graph?.trigger?.("node:slot-label:changed", { nodeId: self.id, slotType: 2 }); } catch (_) {}
-    // 剧本（由磁盘最后一次生成文件填充：开启增强=已增强剧本，未开启=故事拆解；复制/编辑基于它）；当前故事初值 = 上次持久化的 story_name
-    self.__viewerScript = "";
-    self.__viewerSource = "";   // 剧本来源：已增强剧本 / 故事拆解
-    self.__viewerStory = String(_storyW ? String(readWidgetValue(_storyW) || "").trim() : "");
-    const _setStoryWidget = (sn) => {
-        if (_storyW && String(readWidgetValue(_storyW) || "").trim() !== sn) {
-            try { setWidgetValue(_storyW, sn); } catch (_) {}
-        }
-    };
-
-    const container = document.createElement("div");
-    container.style.cssText = "width:100%;height:100%;display:flex;flex-direction:column;gap:6px;padding:8px;box-sizing:border-box;overflow:hidden;";
-
-    // 顶行（同一排）：故事下拉（自动识别=跟随 Max 故事名）+ 刷新 + 复制剧本 + 编辑剧本
-    const ctrlRow = el("div", "display:flex;align-items:center;gap:6px;flex:0 0 auto;");
-    const storySel = document.createElement("select");
-    storySel.title = "故事文件夹：自动识别=跟随「短剧导演台Max」的故事名称同名文件夹；或手动选择 output/jzl 下已有故事";
-    storySel.style.cssText = "flex:0 1 130px;min-width:0;background:var(--jz-bg);color:var(--jz-text);border:1px solid var(--jz-border);border-radius:4px;padding:4px 3px;font-size:12px;";
-    storySel.addEventListener("mousedown", (e) => e.stopPropagation());
-    storySel.addEventListener("change", () => refresh());
-    const AUTO_VAL = "__auto__";   // storySel 首项「✨ 自动识别」
-    const refreshBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #5b9bd5;background:var(--jz-accent-bg);color:var(--jz-on-accent);font-size:12px;cursor:pointer;", "🔄 刷新目录");
-    refreshBtn.title = "重新同步「短剧导演台Max」的故事名并读取视频/剧本";
-    refreshBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    refreshBtn.addEventListener("click", () => { refresh().then(() => { try { notify("🔄 已同步（视频 + 最后一次" + (self.__viewerSource || "剧本") + "）", "success"); } catch (_) {} }); });
-    const copyBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #5b9bd5;background:var(--jz-border);color:var(--jz-text-strong);font-size:12px;cursor:pointer;", "📋 复制剧本");
-    copyBtn.title = "复制当前已处理剧本全文";
-    const viewBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #5b9bd5;background:var(--jz-accent-bg);color:var(--jz-on-accent);font-size:12px;cursor:pointer;", "📖 编辑剧本");
-    viewBtn.title = "放大编辑当前已处理剧本（可改后保存）";
-    const dirBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #8a6d3b;background:var(--jz-tint-warn);color:var(--jz-warn);font-size:12px;cursor:pointer;", "📁 输出目录");
-    dirBtn.title = "打开当前故事的输出目录（output/jzl/{故事名}）：浏览 / 下载 / 删除 / 在线编辑文本（云机同样可用）";
-    const storyName = el("span", "flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--jz-ok);", "");
-    storyName.title = "当前加载的故事文件夹（自动识别=跟随「短剧导演台Max」的故事名称同名文件夹）";
-    ctrlRow.append(storySel, storyName, refreshBtn, copyBtn, viewBtn, dirBtn);
-    container.appendChild(ctrlRow);
-    // 状态行（剧本字数 / 提示）
-    const scriptStat = el("div", "font-size:11px;color:var(--jz-text-dim);flex:0 0 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:14px;", "");
-    container.appendChild(scriptStat);
-    const updateScriptStat = () => {
-        const t = self.__viewerScript || "";
-        if (t.trim()) { scriptStat.textContent = `📄 已处理剧本 ${t.length} 字${self.__viewerSource ? "（" + self.__viewerSource + "）" : ""}`; scriptStat.style.color = "var(--jz-ok)"; }
-        else { scriptStat.textContent = "尚未获取剧本：先跑一次「短剧导演台Max」，再点「🔄 刷新目录」自动读取（开启增强读已增强剧本，否则读故事拆解）"; scriptStat.style.color = "var(--jz-text-dim)"; }
-    };
-    self.__viewerUpdate = updateScriptStat;
-
-    copyBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    copyBtn.addEventListener("click", () => {
-        const t = self.__viewerScript || "";
-        if (!t.trim()) { notify("目前没有剧本存在", "warning"); return; }
-        copyTextToClipboard(t, "已处理剧本", "复制成功");
-    });
-    viewBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    // Viewer 编辑剧本的资产预览窗数据源：从同图「短剧导演台」（Pro/Max/Infinite/Mini）节点同步素材缓存
-    viewBtn.addEventListener("click", () => {
-        syncViewerAssetsFromManager(self);   // 打开前先取同图导演台素材 → 编辑界面资产预览窗有内容（复刻重拍模式放大编辑）
-        // 无剧本也打开空白编辑界面；保存后写回 __viewerScript（可再复制到别处）
-        openTextZoomEditor("📖 已处理剧本（编辑）", () => self.__viewerScript || "", (text) => {
-            self.__viewerScript = text || "";
-            updateScriptStat();
-            notify("✅ 剧本已保存（可用「📋 复制剧本」复制到别处）", "success");
-        }, self);
-    });
-    dirBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    // 桌面端（Windows/macOS/Linux 有图形界面）：点击 = 直接用系统文件管理器打开文件夹，不弹内置界面；
-    // 云机/无桌面（os.startfile 无效）→ 自动回退内置文件浏览器，保证浏览/下载/删除仍可用。
-    dirBtn.addEventListener("click", async () => {
-        const sn = String(self.__viewerStory || "").trim();
-        let lastErr = "";
-        const _tryOpen = async (p) => {
-            try {
-                const r = await api.fetchApi("/jzl/fs_open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: p }) });
-                let data = {};
-                try { data = await r.json(); } catch (_) { data = {}; }
-                if (data && data.ok) return true;
-                lastErr = (data && data.error) || ("HTTP " + r.status + (r.status === 404 ? "（后端路由未注册 → 请重启 ComfyUI）" : ""));
-                return false;
-            } catch (e) { lastErr = (e && e.message) || String(e); return false; }
-        };
-        try { notify("📁 正在打开输出目录…", "success"); } catch (_) {}
-        if (await _tryOpen(sn)) { notify("🖥️ 已在本机打开输出文件夹", "success"); return; }
-        if (sn && await _tryOpen("")) { notify("该故事目录暂不存在，已打开 output/jzl 根目录", "warning"); return; }
-        try { notify("⚠️ 系统文件夹打不开（云机/无桌面，或后端未重启）→ 已改用内置浏览器。原因：" + lastErr, "warning"); } catch (_) {}
-        openOutputBrowser(sn);   // 一定兜底：网页内置文件浏览器（浏览/下载/删除/在线编辑）
-    });
-
-    // 视频宫格（2 列，右侧留滚动条位，随节点拉大卡片自适应放大）
-    const scroll = el("div", "flex:1 1 auto;overflow-y:auto;min-height:0;scrollbar-gutter:stable;border:1px solid var(--jz-border);border-radius:5px;background:var(--jz-bg);padding:6px;box-sizing:border-box;");
-    enableWheelScroll(scroll);   // Nodes 2.0：滚轮归本窗（否则会缩放画布）
-    const grid = el("div", "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-content:start;");
-    scroll.appendChild(grid);
-    container.appendChild(scroll);
-
-    // 自动识别：读同图「短剧导演台Max」节点上的「故事名称」widget（同名文件夹）
-    const _findMaxStoryName = () => {
-        try {
-            const g = self.graph || (window.app && window.app.graph);
-            if (!g || !g._nodes) return "";
-            for (const n of g._nodes) {
-                if (n && (n.type === MAX_NODE_TYPE || n.type === INF_NODE_TYPE || n.type === SHORTDRAMA_NODE_TYPE)) {
-                    const w = (n.widgets || []).find((x) => x.name === "story_name");
-                    if (w) { const v = String(readWidgetValue(w) || "").trim(); if (v) return v; }
-                }
-            }
-        } catch (_) {}
-        return "";
-    };
-    const refresh = async () => {
-        // 故事解析：自动识别 → 跟随 Max 的「故事名称」；手动 → 下拉选择值
-        const autoMode = String(storySel.value || "") === AUTO_VAL;
-        let sn = "";
-        if (autoMode) {
-            sn = _findMaxStoryName() || String(self.__viewerStory || "").trim();
-        } else {
-            sn = String(storySel.value || "").trim();
-        }
-        if (sn) { self.__viewerStory = sn; _setStoryWidget(sn); }
-        storyName.textContent = sn ? `📺 ${sn}` : "";
-        storyName.style.color = sn ? "#9fd6a4" : "#666";
-        storyName.title = sn ? `已加载：output/jzl/${sn}/` : "自动识别：未找到「短剧导演台Max」（图中无 Max 或未填故事名称）";
-        grid.innerHTML = "";
-        if (!sn) {
-            grid.append(el("div", "font-size:12px;color:var(--jz-text-dim);padding:6px;", autoMode ? "自动识别：未找到「短剧导演台Max」的故事名称（图中无 Max，或 Max 的「故事名称」为空）" : "暂无故事：从上方下拉选择已识别到的文件夹，或先跑一次「Max」生成"));
-            updateScriptStat();
-            return;
-        }
-        try {
-            // 并行：视频列表 + 最后一次生成的故事拆解剧本
-            const [vr, sr] = await Promise.all([
-                api.fetchApi(`/jzl/generated_videos?story_name=${encodeURIComponent(sn)}`),
-                api.fetchApi(`/jzl/story_latest_script?story_name=${encodeURIComponent(sn)}`),
-            ]);
-            const data = await vr.json().catch(() => ({}));
-            const sdata = await sr.json().catch(() => ({}));
-            const vids = (data && data.ok && data.videos) || [];
-            if (!vids.length) {
-                grid.append(el("div", "font-size:12px;color:var(--jz-text-dim);padding:6px;", `output/jzl/${sn}/ 暂无 mp4（跑一次「Max」后即会即时落盘）`));
-            } else {
-                vids.forEach((v) => {
-                    const card = el("div", "cursor:pointer;border-radius:6px;border:1px solid var(--jz-border);background:var(--jz-inset);overflow:hidden;");
-                    card.title = `${v.name}\n（点击预览播放）`;
-                    const im = document.createElement("img");
-                    im.style.cssText = "width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#000;";
-                    im.src = api.apiURL(`/jzl/video_thumb?path=${encodeURIComponent(v.path)}`);
-                    im.onerror = () => { im.remove(); const ic = el("div", "width:100%;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;font-size:30px;background:#000;", "🎬"); card.insertBefore(ic, card.firstChild); };
-                    const lb = el("div", "font-size:11px;color:var(--jz-info);text-align:center;padding:4px 3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", v.name);
-                    card.append(im, lb);
-                    card.addEventListener("mousedown", (e) => e.stopPropagation());
-                    card.addEventListener("click", () => { if (v.path) showVideoPreview(v.path); });
-                    grid.append(card);
-                });
-            }
-            // 剧本：以磁盘「最后一次生成文件」为准（开启增强=已增强剧本，否则=故事拆解；空则不覆盖用户已编辑内容）
-            const sc = (sdata && sdata.ok && sdata.script) || "";
-            if (sc) { self.__viewerScript = sc; self.__viewerSource = (sdata && sdata.source) || ""; }
-            updateScriptStat();
-        } catch (e) {
-            grid.append(el("div", "font-size:12px;color:#e88;padding:6px;", `加载失败：${(e && e.message) || e}`));
-        }
-    };
-
-    // addDOMWidget（填满节点、拉大自适应）
-    const widget = self.addDOMWidget?.("viewer_body", "JZL_VIDEO_VIEWER", container, { serialize: false, hideOnZoom: false });
-    if (widget) {
-        try { delete widget.computeSize; } catch { widget.computeSize = undefined; }
-        widget.options = widget.options || {};
-        widget.options.serialize = false;
-        widget.options.getMinHeight = () => 220;
-        widget.options.getHeight = () => "100%";
-        widget.computeLayoutSize = () => ({ minHeight: 220, maxHeight: undefined, minWidth: 300 });
-        widget.options.onDraw = () => { try { syncW(); } catch (_) {} };
-        widget.options.afterResize = () => { try { syncW(); } catch (_) {} };
-    }
-    // Nodes 2.0：视频宫格会把节点撑到内容高度（详见 bindDomWidgetMaxHeight 注释）→ 限高后内部滚动
-    const applyMaxH = bindDomWidgetMaxHeight(self, container, { minHeight: 200 });
-    const syncW = () => {
-        try {
-            const fw = Number.isFinite(self.size?.[0]) ? self.size[0] : 0;
-            if (widget && fw && widget.width !== fw) widget.width = fw;
-        } catch (_) {}
-        try { applyMaxH(); } catch (_) {}
-    };
-    syncW();
-    self._jzlViewerWidget = widget;
-    try { if (!Number.isFinite(self.size?.[1]) || self.size[1] < 300) self.setSize?.([420, 360]); } catch (_) {}
-
-    updateScriptStat();
-    // 故事下拉：首项「✨ 自动识别」（跟随 Max 故事名）+ 手动选择（列出 output/jzl 下已有故事）
-    const autoStories = async () => {
-        try {
-            const r = await api.fetchApi("/jzl/generated_videos");
-            const d = await r.json().catch(() => ({}));
-            const list = (d && d.ok && d.stories) || [];
-            const prev = storySel.value;
-            storySel.innerHTML = "";
-            const autoOpt = document.createElement("option");
-            autoOpt.value = AUTO_VAL;
-            autoOpt.textContent = "✨ 自动识别";
-            autoOpt.title = "跟随「短剧导演台Max」的「故事名称」同名文件夹（改故事名后点刷新即同步）";
-            storySel.appendChild(autoOpt);
-            // 已识别文件夹平铺列出
-            list.forEach((s) => { const o = document.createElement("option"); o.value = s.story; o.textContent = `📂 ${s.story}`; storySel.appendChild(o); });
-            // 恢复选择：上次持久化故事在列表中则选中，否则自动识别
-            const saved = String(_storyW ? String(readWidgetValue(_storyW) || "").trim() : "");
-            storySel.value = (saved && list.some((s) => s.story === saved)) ? saved : AUTO_VAL;
-            refresh();
-        } catch (_) {}
-    };
-    // 供外部/「Max 执行完成」钩子调用：重新同步（跟随 Max 故事名 + 读最新视频/拆解剧本）
-    self.__viewerRefresh = () => { refresh().catch(() => {}); };
-    // 兼容：直接给故事名（手动指定）
-    self.__viewerSetStory = (story) => {
-        const s = String(story || "").trim();
-        if (s) { self.__viewerStory = s; _setStoryWidget(s); storySel.value = AUTO_VAL; refresh(); }
-        else autoStories();
-    };
-    autoStories();
-    refresh();
-}
-
-// ── 📝 生成剧本查看器（独立节点 DOM）────────────────────────
-// 自动同步「导演台」的「故事名称」→ 直接读盘 output/jzl/{故事名}/
-// 最后一次生成或增强的剧本（优先「已增强剧本」目录，未增强则「故事拆解」）。
-// 顶部：🔄 刷新目录 / 📋 复制剧本 / 📖 编辑剧本 / 📝 选择剧本（可进子文件夹挑任意剧本文档）。
-// 下方：只读显示窗，直接展示剧本文本全文。
-const SCRIPT_VIEWER_MANAGER_TYPES = new Set([
-    MINI_NODE_TYPE, MAX_NODE_TYPE, INF_NODE_TYPE, SHORTDRAMA_NODE_TYPE, NODE_TYPE,
-]);
-
-// 把同图「导演台」节点的素材缓存搬到查看器节点上，供放大编辑器的「📁 资产显示窗」点击插入 @引用。
-// ① 优先用导演台已缓存的 __jzlAssets（面板渲染时写入，最新）；
-// ② 导演台本次还没缓存（面板没打开过）→ 直接解析它的 manager_settings.widgets 现场取素材。
-// 返回是否取到素材。
-function syncViewerAssetsFromManager(target) {
-    try {
-        const g = target?.graph || (window.app && window.app.graph);
-        if (!g || !g._nodes) return false;
-        const mgrs = g._nodes.filter((n) => n && SCRIPT_VIEWER_MANAGER_TYPES.has(n.type));
-        const nonEmpty = (a) => !!(a && ((a.images || []).length || (a.videos || []).length || (a.audios || []).length));
-        for (const n of mgrs) {
-            if (nonEmpty(n.__jzlAssets)) { target.__jzlAssets = n.__jzlAssets; return true; }
-        }
-        for (const n of mgrs) {
-            const w = (n.widgets || []).find((x) => x.name === "manager_settings");
-            if (!w) continue;
-            try {
-                const st = JSON.parse(readWidgetValue(w) || "{}");
-                if (nonEmpty(st && st.assets)) { target.__jzlAssets = st.assets; return true; }
-            } catch (_) {}
-        }
-    } catch (_) {}
-    return false;
-}
-
-// 「选择剧本」弹窗：在 output/jzl/{故事名} 下浏览，支持进入子文件夹挑选剧本文档。
-// 后端复用 /jzl/fs_list（沙箱在 output/jzl，返回 dirs + files 与 rel 路径）。
-function openScriptPicker(story, currentRel, onPick) {
-    document.querySelectorAll(".jzl-scriptpicker").forEach((m) => m.remove());
-    const SCRIPT_EXT = ["txt", "md"];
-    let cur = String(story || "").replace(/^\/+|\/+$/g, "");
-    const mkBtn = (label, bg, fg) => el("button", `flex:0 0 auto;height:26px;padding:0 10px;border-radius:5px;border:1px solid #5b9bd5;background:${bg || "var(--jz-border)"};color:${fg || "var(--jz-text-strong)"};font-size:12px;cursor:pointer;`, label);
-    const fmtTime = (t) => { try { const d = new Date((Number(t) || 0) * 1000); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; } catch (_) { return ""; } };
-    const overlay = el("div", "position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:100002;display:flex;align-items:center;justify-content:center;overflow:auto;");
-    overlay.classList.add("jzl-scriptpicker");
-    const box = el("div", "width:760px;max-width:94vw;max-height:88vh;background:var(--comfy-menu-bg,#242424);border:1px solid var(--jz-border);border-radius:8px;display:flex;flex-direction:column;padding:12px;box-sizing:border-box;box-shadow:0 8px 40px rgba(0,0,0,.5);");
-    const head = el("div", "display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;");
-    head.appendChild(el("span", "font-size:14px;font-weight:600;color:var(--jz-text-strong);white-space:nowrap;", "📝 选择剧本"));
-    const pathBox = el("span", "flex:1 1 160px;min-width:0;font-size:12px;color:var(--jz-ok);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", "");
-    const upBtn = mkBtn("⬆️ 上级");
-    const latestBtn = mkBtn("✨ 最新生成（优先增强）", "var(--jz-accent-bg)", "#cfe3f7");
-    latestBtn.title = "自动读取该故事编号最大批次：优先「已增强剧本」，未增强则「故事拆解」";
-    const closeBtn = mkBtn("关闭");
-    head.append(pathBox, upBtn, latestBtn, closeBtn);
-    box.appendChild(head);
-    const list = el("div", "flex:1 1 auto;overflow-y:auto;min-height:160px;max-height:70vh;border:1px solid var(--jz-border);border-radius:5px;background:var(--jz-bg);padding:6px;");
-    box.appendChild(list);
-    box.appendChild(el("div", "font-size:11px;color:var(--jz-text-dim);margin-top:6px;white-space:pre-wrap;", "📂 点文件夹进入子目录；📄 点剧本文件即载入下方显示窗（仅列 .txt/.md）。"));
-    overlay.appendChild(box);
-    document.body.appendChild(overlay);
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.remove(); });
-    closeBtn.addEventListener("click", () => overlay.remove());
-    upBtn.addEventListener("click", () => { const p = cur.includes("/") ? cur.slice(0, cur.lastIndexOf("/")) : ""; load(p); });
-    latestBtn.addEventListener("click", () => {
-        onPick({ latest: true });
-        overlay.remove();
-    });
-
-    const mkRow = (icon, name, meta, onClick, color) => {
-        const row = el("div", "display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:4px;cursor:pointer;font-size:12px;color:" + (color || "var(--jz-text)") + ";");
-        row.addEventListener("mouseenter", () => { row.style.background = "var(--jz-bg-raise)"; });
-        row.addEventListener("mouseleave", () => { row.style.background = ""; });
-        row.append(el("span", "flex:0 0 auto;", icon),
-                   el("span", "flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", name),
-                   el("span", "flex:0 0 auto;font-size:11px;color:#777;", meta || ""));
-        row.addEventListener("click", onClick);
-        return row;
-    };
-
-    const load = async (rel) => {
-        list.textContent = "加载中…";
-        let data = {};
-        try {
-            const r = await api.fetchApi(`/jzl/fs_list?path=${encodeURIComponent(rel || "")}`);
-            data = await r.json().catch(() => ({}));
-        } catch (e) { list.textContent = "❌ 加载失败：" + ((e && e.message) || e); return; }
-        if (!data || !data.ok) { list.textContent = "❌ " + ((data && data.error) || "无法读取目录"); return; }
-        cur = data.rel || "";
-        pathBox.textContent = "output/jzl/" + (cur ? cur + "/" : "");
-        upBtn.disabled = !cur;
-        upBtn.style.opacity = cur ? "1" : ".45";
-        list.innerHTML = "";
-        const dirs = (data.dirs || []).slice().sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0));
-        const files = (data.files || [])
-            .filter((f) => SCRIPT_EXT.includes(String(f.ext || "").toLowerCase()))
-            .sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0));   // 最新修改优先
-        if (!dirs.length && !files.length) {
-            list.append(el("div", "font-size:12px;color:var(--jz-text-dim);padding:8px;", "此目录下没有子文件夹或剧本文档（.txt/.md）"));
-        }
-        dirs.forEach((d) => list.append(mkRow("📂", d.name, fmtTime(d.mtime), () => load(d.rel), "#cfe3f7")));
-        files.forEach((f) => {
-            const isCur = String(f.rel) === String(currentRel || "");
-            list.append(mkRow("📄", f.name, (isCur ? "✅ 当前  " : "") + fmtTime(f.mtime),
-                              () => { onPick({ rel: f.rel, name: f.name }); overlay.remove(); },
-                              isCur ? "#9fd6a4" : "var(--jz-text)"));
-        });
-    };
-    load(cur);
-}
-
-function setupScriptViewerNode(self) {
-    // socketless story_name widget：隐藏 + 持久化「当前故事」
-    const _storyW = (self.widgets || []).find((x) => x.name === "story_name");
-    for (const w of self.widgets || []) {
-        if ((w && (w.name || "") === "story_name")) {
-            w.hidden = true;
-            if (!w.options) w.options = {};
-            w.options.hidden = true;
-            w.computeSize = () => [0, -4];
-        }
-    }
-    try { if (Array.isArray(self.widgets)) self.widgets = self.widgets.slice(); } catch (_) {}
-    try { self.graph?.trigger?.("node:slot-label:changed", { nodeId: self.id, slotType: 2 }); } catch (_) {}
-
-    // 剧本内容（默认 = 最后一次生成/增强；可用「选择剧本」覆盖为任意文件）
-    self.__scriptText = "";
-    self.__scriptSource = "";              // 已增强剧本 / 故事拆解 / 指定文件
-    self.__scriptPick = String(self.__scriptPick || "");   // 手动挑选的 rel 路径（相对 output/jzl），空=跟随最新
-    self.__scriptStory = String(_storyW ? String(readWidgetValue(_storyW) || "").trim() : "");
-    const _setStoryWidget = (sn) => {
-        if (_storyW && String(readWidgetValue(_storyW) || "").trim() !== sn) {
-            try { setWidgetValue(_storyW, sn); } catch (_) {}
-        }
-    };
-
-    const container = document.createElement("div");
-    container.style.cssText = "width:100%;height:100%;display:flex;flex-direction:column;gap:6px;padding:8px;box-sizing:border-box;overflow:hidden;";
-
-    // 顶行：故事下拉（自动识别=跟随导演台故事名）+ 刷新目录 + 复制剧本 + 编辑剧本 + 选择剧本
-    const ctrlRow = el("div", "display:flex;align-items:center;gap:6px;flex:0 0 auto;");
-    const storySel = document.createElement("select");
-    storySel.title = "故事文件夹：自动识别=跟随「导演台」的故事名称同名文件夹；或手动选择 output/jzl 下已有故事";
-    storySel.style.cssText = "flex:0 1 130px;min-width:0;background:var(--jz-bg);color:var(--jz-text);border:1px solid var(--jz-border);border-radius:4px;padding:4px 3px;font-size:12px;";
-    storySel.addEventListener("mousedown", (e) => e.stopPropagation());
-    storySel.addEventListener("change", () => refresh());
-    const AUTO_VAL = "__auto__";
-    const refreshBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #5b9bd5;background:var(--jz-accent-bg);color:var(--jz-on-accent);font-size:12px;cursor:pointer;", "🔄 刷新目录");
-    refreshBtn.title = "重新同步导演台的故事名并读取最新剧本（优先已增强，否则故事拆解；已手动选择剧本时重读该文件）";
-    refreshBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    refreshBtn.addEventListener("click", () => { refresh().then(() => { try { notify("🔄 已同步（" + (self.__scriptSource || "剧本") + "）", "success"); } catch (_) {} }); });
-    const copyBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #5b9bd5;background:var(--jz-border);color:var(--jz-text-strong);font-size:12px;cursor:pointer;", "📋 复制剧本");
-    copyBtn.title = "复制当前显示的剧本全文";
-    const viewBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #5b9bd5;background:var(--jz-accent-bg);color:var(--jz-on-accent);font-size:12px;cursor:pointer;", "📖 编辑剧本");
-    viewBtn.title = "放大编辑当前剧本（可改后保存；已指定文件时同时写回磁盘）";
-    const pickBtn = el("button", "flex:0 0 auto;height:26px;padding:0 8px;border-radius:5px;border:1px solid #8a6d3b;background:var(--jz-tint-warn);color:var(--jz-warn);font-size:12px;cursor:pointer;", "📝 选择剧本");
-    pickBtn.title = "在 output/jzl/{故事名} 下挑选剧本文档（支持进入子文件夹；也可选「最新生成（优先增强）」）";
-    const storyName = el("span", "flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--jz-ok);", "");
-    ctrlRow.append(storySel, storyName, refreshBtn, copyBtn, viewBtn, pickBtn);
-    container.appendChild(ctrlRow);
-
-    // 状态行：来源 + 字数
-    const stat = el("div", "font-size:11px;color:var(--jz-text-dim);flex:0 0 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:14px;", "");
-    container.appendChild(stat);
-    const updateStat = () => {
-        const t = self.__scriptText || "";
-        if (t.trim()) {
-            stat.textContent = `📝 ${self.__scriptSource || "剧本"}｜${t.length} 字${self.__scriptPick ? "（已指定文件）" : ""}`;
-            stat.style.color = "var(--jz-ok)";
-        } else {
-            stat.textContent = "尚未获取剧本：先跑一次导演台，或点「📝 选择剧本」手动挑选";
-            stat.style.color = "var(--jz-text-dim)";
-        }
-    };
-    self.__scriptUpdateStat = updateStat;
-
-    // 显示窗：只读全文（等宽、可滚动、随节点拉大）
-    const scroll = el("div", "flex:1 1 auto;min-height:0;overflow:auto;border:1px solid var(--jz-border);border-radius:6px;background:var(--jz-inset);padding:8px;box-sizing:border-box;");
-    enableWheelScroll(scroll);   // Nodes 2.0：滚轮归本窗（否则会缩放画布）
-    const pre = el("pre", "margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.65;color:var(--jz-text);font-family:Consolas,Menlo,monospace;");
-    scroll.appendChild(pre);
-    container.appendChild(scroll);
-    const renderText = () => {
-        const t = self.__scriptText || "";
-        pre.textContent = t.trim() ? t : "（暂无剧本内容）\n\n自动读取顺序：\n  output/jzl/{故事名}/第N次生成/已增强剧本/*.txt   ← 开启过增强时优先\n  output/jzl/{故事名}/第N次生成/故事拆解/*.txt     ← 未增强时\n也可点「📝 选择剧本」在子文件夹里挑选任意剧本文件。";
-    };
-
-    copyBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    copyBtn.addEventListener("click", () => {
-        const t = self.__scriptText || "";
-        if (!t.trim()) { notify("目前没有剧本内容", "warning"); return; }
-        copyTextToClipboard(t, "剧本", "复制成功");
-    });
-    viewBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    viewBtn.addEventListener("click", () => {
-        // ⭐ 打开前先把同图导演台的素材缓存同步过来 → 放大编辑器右侧「📁 资产显示窗」才有素材可点击插入 @引用
-        const got = syncViewerAssetsFromManager(self);
-        if (!got) notify("ℹ️ 图中未找到导演台素材：资产显示窗为空（先在同图放一个导演台并添加素材）", "warning");
-        openTextZoomEditor("📖 剧本（编辑）", () => self.__scriptText || "", async (text) => {
-            self.__scriptText = text || "";
-            renderText();
-            updateStat();
-            // 已指定具体文件 → 同步写回磁盘，避免「改了但没保存」
-            if (self.__scriptPick) {
-                try {
-                    const r = await api.fetchApi("/jzl/fs_write", {
-                        method: "POST", headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ path: self.__scriptPick, text: self.__scriptText }),
-                    });
-                    const d = await r.json().catch(() => ({}));
-                    if (d && d.ok) notify("✅ 剧本已保存到文件：" + self.__scriptPick, "success");
-                    else notify("⚠️ 已更新显示，但写回磁盘失败：" + ((d && d.error) || "未知错误"), "warning");
-                    return;
-                } catch (e) { notify("⚠️ 已更新显示，但写回磁盘失败：" + ((e && e.message) || e), "warning"); return; }
-            }
-            notify("✅ 剧本已更新（未指定文件，仅本次显示/复制用）", "success");
-        }, self);
-    });
-    pickBtn.addEventListener("mousedown", (e) => e.stopPropagation());
-    pickBtn.addEventListener("click", () => {
-        const sn = String(self.__scriptStory || "").trim();
-        if (!sn) { notify("请先确定故事名（自动识别导演台，或从上方下拉选择）", "warning"); return; }
-        openScriptPicker(sn, self.__scriptPick, async (choice) => {
-            if (choice.latest) {
-                self.__scriptPick = "";
-                await refresh(true);
-                notify("✅ 已载入最新剧本（优先增强）", "success");
-                return;
-            }
-            self.__scriptPick = choice.rel || "";
-            try {
-                const r = await api.fetchApi(`/jzl/fs_read?path=${encodeURIComponent(self.__scriptPick)}`);
-                const d = await r.json().catch(() => ({}));
-                if (!(d && d.ok)) { notify("❌ 读取失败：" + ((d && d.error) || "未知错误"), "error"); return; }
-                self.__scriptText = d.text || "";
-                self.__scriptSource = "指定文件 " + (choice.name || self.__scriptPick);
-                renderText(); updateStat();
-                notify("✅ 已载入剧本：" + (choice.name || self.__scriptPick), "success");
-            } catch (e) { notify("❌ 读取失败：" + ((e && e.message) || e), "error"); }
-        });
-    });
-
-    // 自动识别：读同图「导演台」节点上的「故事名称」widget
-    const _findStoryName = () => {
-        try {
-            const g = self.graph || (window.app && window.app.graph);
-            if (!g || !g._nodes) return "";
-            for (const n of g._nodes) {
-                if (n && SCRIPT_VIEWER_MANAGER_TYPES.has(n.type)) {
-                    const w = (n.widgets || []).find((x) => x.name === "story_name");
-                    if (w) { const v = String(readWidgetValue(w) || "").trim(); if (v) return v; }
-                }
-            }
-        } catch (_) {}
-        return "";
-    };
-
-    // forceDefault=true → 忽略手动指定的文件，直接回到「最新生成（优先增强）」
-    const refresh = async (forceDefault) => {
-        syncViewerAssetsFromManager(self);   // 顺带同步导演台素材缓存（放大编辑器资产显示窗用）
-        const autoMode = String(storySel.value || "") === AUTO_VAL;
-        let sn = "";
-        if (autoMode) { sn = _findStoryName() || String(self.__scriptStory || "").trim(); }
-        else { sn = String(storySel.value || "").trim(); }
-        const storyChanged = sn && self.__scriptStory && sn !== self.__scriptStory;
-        if (sn) { self.__scriptStory = sn; _setStoryWidget(sn); }
-        if (forceDefault || storyChanged) self.__scriptPick = "";
-        storyName.textContent = sn ? `📺 ${sn}` : "";
-        storyName.style.color = sn ? "#9fd6a4" : "#666";
-        storyName.title = sn ? `已加载：output/jzl/${sn}/` : "自动识别：未找到导演台（图中无导演台或未填故事名称）";
-        if (!sn) { self.__scriptText = ""; self.__scriptSource = ""; renderText(); updateStat(); return; }
-        // 已手动指定文件 → 重读该文件（内容可能刚被编辑）；否则读「最新生成（优先增强）」
-        if (self.__scriptPick) {
-            try {
-                const r = await api.fetchApi(`/jzl/fs_read?path=${encodeURIComponent(self.__scriptPick)}`);
-                const d = await r.json().catch(() => ({}));
-                if (d && d.ok) {
-                    self.__scriptText = d.text || "";
-                    self.__scriptSource = "指定文件 " + self.__scriptPick.split("/").pop();
-                    renderText(); updateStat(); return;
-                }
-                self.__scriptPick = "";      // 文件已不存在 → 回退到最新
-            } catch (_) { self.__scriptPick = ""; }
-        }
-        try {
-            const r = await api.fetchApi(`/jzl/story_latest_script?story_name=${encodeURIComponent(sn)}`);
-            const d = await r.json().catch(() => ({}));
-            const sc = (d && d.ok && d.script) || "";
-            if (sc) {
-                self.__scriptText = sc;
-                self.__scriptSource = (d.source || "剧本") + (d.batch ? `（第${d.batch}次生成` + (d.file ? `｜${d.file}` : "") + "）" : "");
-            } else {
-                self.__scriptText = "";
-                self.__scriptSource = "";
-            }
-            renderText(); updateStat();
-        } catch (e) {
-            self.__scriptText = "";
-            self.__scriptSource = "";
-            pre.textContent = "❌ 加载失败：" + ((e && e.message) || e);
-            updateStat();
-        }
-    };
-
-    // addDOMWidget（填满节点、拉大自适应）
-    const widget = self.addDOMWidget?.("script_viewer_body", "JZL_SCRIPT_VIEWER", container, { serialize: false, hideOnZoom: false });
-    if (widget) {
-        try { delete widget.computeSize; } catch { widget.computeSize = undefined; }
-        widget.options = widget.options || {};
-        widget.options.serialize = false;
-        widget.options.getMinHeight = () => 220;
-        widget.options.getHeight = () => "100%";
-        widget.computeLayoutSize = () => ({ minHeight: 220, maxHeight: undefined, minWidth: 300 });
-        widget.options.onDraw = () => { try { syncW(); } catch (_) {} };
-        widget.options.afterResize = () => { try { syncW(); } catch (_) {} };
-    }
-    // Nodes 2.0：长剧本会把节点撑到内容高度（详见 bindDomWidgetMaxHeight 注释）→ 限高后内部滚动
-    const applyMaxH = bindDomWidgetMaxHeight(self, container, { minHeight: 200 });
-    const syncW = () => {
-        try {
-            const fw = Number.isFinite(self.size?.[0]) ? self.size[0] : 0;
-            if (widget && fw && widget.width !== fw) widget.width = fw;
-        } catch (_) {}
-        try { applyMaxH(); } catch (_) {}
-    };
-    syncW();
-    self._jzlScriptWidget = widget;
-    try { if (!Number.isFinite(self.size?.[1]) || self.size[1] < 300) self.setSize?.([420, 420]); } catch (_) {}
-
-    updateStat();
-    renderText();
-    // 故事下拉：首项「✨ 自动识别」（跟随导演台故事名）+ 手动选择（列出 output/jzl 下已有故事）
-    const autoStories = async () => {
-        try {
-            const r = await api.fetchApi("/jzl/generated_videos");
-            const d = await r.json().catch(() => ({}));
-            const list = (d && d.ok && d.stories) || [];
-            storySel.innerHTML = "";
-            const autoOpt = document.createElement("option");
-            autoOpt.value = AUTO_VAL;
-            autoOpt.textContent = "✨ 自动识别";
-            autoOpt.title = "跟随「导演台」的「故事名称」同名文件夹（改故事名后点刷新即同步）";
-            storySel.appendChild(autoOpt);
-            list.forEach((s) => { const o = document.createElement("option"); o.value = s.story; o.textContent = `📂 ${s.story}`; storySel.appendChild(o); });
-            const saved = String(_storyW ? String(readWidgetValue(_storyW) || "").trim() : "");
-            storySel.value = (saved && list.some((s) => s.story === saved)) ? saved : AUTO_VAL;
-            refresh();
-        } catch (_) {}
-    };
-    // 供「导演台执行完成」钩子调用：重新同步（跟随故事名 + 读最新剧本）
-    self.__scriptRefresh = () => { refresh().catch(() => {}); };
-    self.__scriptSetStory = (story) => {
-        const s = String(story || "").trim();
-        if (s) { self.__scriptStory = s; _setStoryWidget(s); storySel.value = AUTO_VAL; refresh(); }
-        else autoStories();
-    };
-    autoStories();
-    refresh();
-}
