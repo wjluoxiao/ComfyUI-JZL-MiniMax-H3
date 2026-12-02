@@ -560,6 +560,29 @@ def _last_script_file():
     return os.path.join(d, "最近提示词.json")
 
 
+def _emit_preview_ui(text, stage=""):
+    """把提示词在「送入编码的那一刻」实时推给前端「预览提示词」。
+
+    走 PromptServer.send_sync（与「🎭 人物替换」同一个机制）：不是等整条片子跑完才显示，
+    而是每段一开始编码就推一次 —— 用户能边生成边看到正在使用的提示词。
+    任何异常都吞掉：推送失败绝不影响出片。
+    """
+    try:
+        from server import PromptServer
+        ps = getattr(PromptServer, "instance", None)
+        if ps is None:
+            return
+        nid = getattr(ps, "last_node_id", None)
+        payload = {"prompt": [str(text or "")]}
+        if nid is not None:
+            payload["node"] = [str(nid)]
+        if stage:
+            payload["stage"] = [str(stage)]
+        ps.send_sync("jzl_creator_ui", payload)
+    except Exception:
+        pass
+
+
 def _preview_text_file():
     """「预览提示词」最近一次内容（正常出片也要能显示，不能只靠前端 ui 回传）。"""
     try:
@@ -5215,6 +5238,10 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         # ♾️ 拼接保同时收集各段无損 WAV → 合并时「音频统一编码一次」（消除段边界 AAC 误差）
         _merge_wavs = [] if save_mode == "拼接保存" else None
         total_frames = 0
+        # 👁 LLM 刚写完脚本、即将逐段送入编码：先把整份提示词推到「预览提示词」（首段编码前即可见）
+        if prompt_input:
+            _emit_preview_ui(prompt_input, stage="准备编码")
+            _save_preview_text(prompt_input)
         for i in range(count):
             try:
                 _clean_cache()
@@ -5255,6 +5282,10 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
                   f"，种子 {seed}，参考 {len(ref_images)}图/{len(ref_videos)}视频/{len(ref_audios)}音频）")
             # 本段送入编码的提示词 → 记下来，运行结束后原样显示在「预览提示词」
             _enc_prompts.append(f"—— 分段 {i + 1}/{count} ——\n{h3}" if count > 1 else h3)
+            # 👁 就在「送进编码」这一刻同步到前端预览窗（不等整条片子跑完）
+            _pv_now = "\n\n".join(_enc_prompts)
+            _emit_preview_ui(_pv_now, stage=f"分段 {i + 1}/{count}")
+            _save_preview_text(_pv_now)
             try:
                 # ① 编码（ref2va，与官方 ReferenceToVideo 一致；**每段都重新注入原始参考**→ 抗长链漂移）
                 positive, latent = _encode_refs(

@@ -325,6 +325,27 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertIn("def _load_preview_text():", py)
         init = _read(os.path.join(_ROOT, "__init__.py"))
         self.assertIn('@PromptServer.instance.routes.get("/jzl/creator_last_prompt")', init)
+
+    def test_preview_pushed_when_prompt_enters_encoder(self):
+        """提示词在「送进编码」的那一刻就实时推给预览窗（send_sync），不等整条片子跑完。"""
+        py = _read(PY_FILE)
+        self.assertIn('ps.send_sync("jzl_creator_ui", payload)', py)
+        self.assertIn("def _emit_preview_ui(text, stage=\"\"):", py)
+        # ① LLM 写完脚本、逐段编码前先推整份 ② 每段送入编码前再推一次（带分段号）
+        self.assertIn('_emit_preview_ui(prompt_input, stage="准备编码")', py)
+        self.assertIn('_emit_preview_ui(_pv_now, stage=f"分段 {i + 1}/{count}")', py)
+        # 推送必须发生在 _encode_refs 之前（同一段里编码调用还在它后面）
+        seg = py[py.index("_emit_preview_ui(_pv_now, stage=f"):]
+        seg = seg[:seg.index("_encode_refs(")]
+        self.assertNotIn("_sample_first_pass(", seg)
+        js = _read(JS_FILE)
+        self.assertIn('api.addEventListener("jzl_creator_ui"', js)
+
+    def test_prompt_preset_panel_order_and_removed_bits(self):
+        """预览提示词面板顺序 + 已移除的旧「测试大语言模型」等内容。"""
+        js = _read(JS_FILE)
+        pres = js[js.index("function renderPromptPresetPanel"):]
+        pres = pres[:pres.index("\nfunction ")]
         # 顺序：文本输出 → 预览提示词 → 镜头参数预设
         order = ['makeSectionTitle("文本输出")',
                  'makeSectionTitle("预览提示词")', 'makeSectionTitle("镜头参数预设")']

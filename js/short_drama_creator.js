@@ -6238,6 +6238,25 @@ app.registerExtension({
                 return r;
             };
 
+            // ⚡ 实时预览：后端在「提示词送进编码」的那一刻用 send_sync 推过来（不用等整条片子跑完）
+            try {
+                api.addEventListener("jzl_creator_ui", (ev) => {
+                    try {
+                        const dt = ev?.detail || {};
+                        const nid = Array.isArray(dt.node) ? dt.node[0] : dt.node;
+                        if (nid != null && String(nid) !== String(self.id)) return;
+                        const rawPv = Array.isArray(dt.prompt) ? dt.prompt[0] : dt.prompt;
+                        const pv = String(rawPv || "");
+                        if (!pv) return;
+                        const st = Array.isArray(dt.stage) ? dt.stage[0] : dt.stage;
+                        self.__jzlLastPrompt = pv;
+                        self.__jzlLastPromptSrc = st ? `生成中 · ${st}` : "生成中";
+                        self.__jzlLastPromptTime = new Date().toLocaleTimeString();
+                        try { self.__jzlApplyPrompt?.(self.__jzlLastPrompt, self.__jzlLastPromptSrc); } catch (_) {}
+                    } catch (_) {}
+                });
+            } catch (_) {}
+
             // 兜底②：直接监听「executed」事件。若 onExecuted 被其它扩展覆盖/未触发，
             // 也从原始事件里取 ui 的 jzl_creator_prompt → 保证「预览提示词」正常出片后一定有内容。
             try {
