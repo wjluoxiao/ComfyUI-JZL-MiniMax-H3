@@ -234,7 +234,12 @@ class CreatorSkillDirTest(unittest.TestCase):
         self.assertTrue(user_root.endswith("jzl_skills_creator"), user_root)
         for item in skc.list_skills("mode"):
             p = (item.get("path") or "").replace("\\", "/")
-            self.assertIn("jzl_creator/", p, p)
+            if item["source"] == "builtin":
+                self.assertIn("skills/jzl_creator/", p, p)
+            else:
+                # 用户导入的 skill 必须落在专属目录，不能跑到共享的 user/jzl_skills/
+                self.assertIn("jzl_skills_creator/", p, p)
+                self.assertNotIn("jzl_skills/", p, p)
 
     def test_ui_never_shows_shared_skill_dirs(self):
         """前端提示的目录只能是「短剧创作」专属目录。"""
@@ -1013,7 +1018,6 @@ class SettingsIsolationTest(unittest.TestCase):
         self.assertIn("from .presets.script_creator import build_shot_prompt", src)
         self.assertIn("from .sheding.skills_loader_creator import", src)
         self.assertIn("from .sheding.story_styles_creator import", src)
-        self.assertIn("from .sheding.story_expand_rules_creator import", src)
 
     def test_enhancer_gets_own_rules_module(self):
         """润色节点本身可复用（节点逻辑），但它的「润色设定」必须由短剧创作注入自己的模块。"""

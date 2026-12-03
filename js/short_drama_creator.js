@@ -1782,9 +1782,21 @@ function openTextZoomEditor(title, getText, onSave, node) {
         node && alignMode === "ref" ? "🎯 纯文本" : "🎯 显示引用");
     aBtn.title = "参考元素切换（纯文本 / 显示引用）";
     aBtn.addEventListener("mousedown", (e) => e.stopPropagation());
+    // 未保存改动跟踪：点 ×/点遮罩/ESC 关闭时自动落盘，避免「编辑完关闭就消失」
+    let dirty = false;
+    editor.addEventListener("input", () => { dirty = true; });
     aBtn.addEventListener("click", () => {
         if (alignMode === "text") {
-            renderPromptFromText(editor, getPromptText(editor), node);
+            // 无损校验：着色只允许「换显示形式」，一个字符都不许改。
+            // 原文里若带 ** 这类 markdown 标记，着色后它们会贴着素材名两侧，看起来像「小兔子变成 **小兔子**」；
+            // 这种情况宁可不切，也不悄悄改用户的字。
+            const before = getPromptText(editor);
+            renderPromptFromText(editor, before, node);
+            if (getPromptText(editor) !== before) {
+                renderPlain();
+                notify("⚠️ 当前内容着色会改动原文（如 ** 标记），已保持纯文本", "error");
+                return;
+            }
             alignMode = "ref";
             aBtn.textContent = "🎯 纯文本";
             notify("✅ 已切换为显示引用（素材名着色）", "success");
@@ -1821,8 +1833,7 @@ function openTextZoomEditor(title, getText, onSave, node) {
     oneBtn.title = "复制单个分段（含 [SHOT_START]…[SHOT_END]）→ 粘到「🪄 穿透生成模式」只重拍这一段";
     oneBtn.addEventListener("mousedown", (e) => e.stopPropagation());
     oneBtn.addEventListener("click", () => jzlOpenShotCopyPicker(oneBtn, () => getPromptText(editor)));
-    const sBtn = el("button", "flex:0 0 auto;height:28px;padding:0 12px;border-radius:5px;border:1px solid #5ecf8a;background:var(--jz-btn-ok);color:var(--jz-on-accent);font-size:12px;cursor:pointer;font-weight:600;", "💾 保存");
-    const xBtn = el("button", "flex:0 0 auto;height:28px;padding:0 12px;border-radius:5px;border:1px solid #666;background:var(--jz-border);color:var(--jz-text);font-size:12px;cursor:pointer;", "取消");
+    const xBtn = el("button", "flex:0 0 auto;height:28px;padding:0 12px;border-radius:5px;border:1px solid #666;background:var(--jz-border);color:var(--jz-text);font-size:12px;cursor:pointer;", "关闭");
     // 放大编辑弹窗支持全局共享字号（A−/A+）+ 界面整体缩放（−/＋）：字号改文字、界面改整个弹窗
     // 顺序要求：字号放大 / 界面放大 调节按钮 排在「显示引用」按钮【前面】
     const zoomRow = jzlBuildZoomRow(box);
@@ -1832,7 +1843,7 @@ function openTextZoomEditor(title, getText, onSave, node) {
     head.append(zoomRow, uiRow);
     if (node) head.append(aBtn);
     if (hasShots) head.append(bBtn, oneBtn);
-    head.append(cBtn, sBtn, xBtn);
+    head.append(cBtn, xBtn);
     // 参考素材显示窗（点击素材插入 @ 引用到放大编辑器；仅当节点存在时显示）
     if (node) {
         editor.__node = node;  // insertAssetToken 内部会自动激活主节点「显示引用」模式
@@ -1896,16 +1907,18 @@ function openTextZoomEditor(title, getText, onSave, node) {
             // 点击资产插入后 → 放大编辑器同步切到「显示引用」（与主节点行为一致）
             alignMode = "ref";
             aBtn.textContent = "🎯 纯文本";
-        }, (ed, item) => insertAssetToken(ed, item, zoomCaret));
+        }, (ed, item) => { insertAssetToken(ed, item, zoomCaret); dirty = true; });
     } else {
         body.appendChild(editor);
     }
-    const close = () => modal.remove();
-    sBtn.addEventListener("click", () => {
-        try { onSave(getPromptText(editor)); } catch (e) { notify("保存失败：" + e.message, "error"); return; }
-        close();
-        notify("已保存", "success");
-    });
+    const close = () => {
+        // 有未保存改动 → 自动落盘（×/遮罩/ESC 关闭都不丢内容）
+        if (dirty) {
+            try { onSave(getPromptText(editor)); dirty = false; }
+            catch (e) { notify("保存失败：" + e.message, "error"); }
+        }
+        modal.remove();
+    };
     xBtn.addEventListener("click", close);
     modal.addEventListener("mousedown", (e) => { if (e.target === modal) close(); });
     modal.style.overflow = "auto";  // 界面放大后超高可滚动查看
