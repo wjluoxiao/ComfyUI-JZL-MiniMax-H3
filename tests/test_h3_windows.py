@@ -13,9 +13,27 @@ except Exception:  # pragma: no cover
 
 
 def _load(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(_ROOT, name + ".py"))
+    """按文件路径加载根目录模块（脱离 ComfyUI 包）。
+
+    模块内部用了 `from . import jzl_logs`，所以必须先造一个虚拟父包，
+    否则相对导入会抛 "attempted relative import with no known parent package"。
+    """
+    pkg_name = "_jzl_root"
+    pkg = sys.modules.get(pkg_name)
+    if pkg is None:
+        import types
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [_ROOT]
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
+    full = pkg_name + "." + name
+    if full in sys.modules:
+        return sys.modules[full]
+    spec = importlib.util.spec_from_file_location(full, os.path.join(_ROOT, name + ".py"))
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[full] = mod
     spec.loader.exec_module(mod)
+    setattr(pkg, name, mod)
     return mod
 
 

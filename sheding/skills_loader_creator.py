@@ -166,10 +166,13 @@ def _skill_files(kind, user):
 
 
 def _describe(text):
-    """从正文里提炼一行简介：第一个标题行，否则第一行非空文本。"""
-    for line in str(text or "").splitlines():
-        s = line.strip()
-        if not s or s.startswith("<!--"):
+    """从正文里提炼一行简介：优先「> 适合：…」，否则第一个标题行，最后回退第一行非空文本。"""
+    lines = [l.strip() for l in str(text or "").splitlines()]
+    for s in lines:
+        if s.startswith(">") and "适合" in s:
+            return s.lstrip(">").strip()[:80]
+    for s in lines:
+        if not s or s.startswith("<!--") or s.startswith(">"):
             continue
         s = re.sub(r"^#{1,6}\s*", "", s).strip()
         if s:
@@ -206,14 +209,47 @@ def list_skills(kind, include_builtin=True, include_user=True):
     return out
 
 
+# 已退役/已改名的内置 skill 名 → 现在的文件名。
+# 存量工作流里存的是旧文件名，改名后必须仍能命中，否则会静默回退到默认 skill。
+LEGACY_BUILTIN_ALIAS = {
+    MODE: {
+        "10-标准拆解": "01-提示词生成-不带风格",
+        "02-标准拆解-NEW": "01-提示词生成-不带风格",
+        "标准拆解": "01-提示词生成-不带风格",
+        "标准拆解-NEW": "01-提示词生成-不带风格",
+    },
+}
+
+
+def _strip_number(name):
+    """去掉文件名前的 `01-` / `02_` 这类排序编号。"""
+    return re.sub(r"^\d{1,3}[-_]\s*", "", str(name or "")).strip()
+
+
 def skill_path(kind, skill_id):
-    """skill id → 绝对路径；找不到返回 None。"""
+    """skill id → 绝对路径；找不到返回 None。
+
+    命中顺序：① 文件名完全一致 → ② 旧名别名（LEGACY_BUILTIN_ALIAS）→ ③ 去掉编号后同名。
+    这样「改名前存进工作流的名字」「配置里存短名/去编号名」都能落到同一份文件。
+    """
     source, name = split_skill_id(skill_id)
     if not source:
         return None
-    for n, fp in _skill_files(kind, user=(source == "user")):
+    files = _skill_files(kind, user=(source == "user"))
+    for n, fp in files:
         if n == name:
             return fp
+    if source == "builtin":
+        alias = (LEGACY_BUILTIN_ALIAS.get(kind) or {}).get(name)
+        if alias:
+            for n, fp in files:
+                if n == alias:
+                    return fp
+    stem = _strip_number(name)
+    if stem:
+        for n, fp in files:
+            if _strip_number(n) == stem:
+                return fp
     return None
 
 

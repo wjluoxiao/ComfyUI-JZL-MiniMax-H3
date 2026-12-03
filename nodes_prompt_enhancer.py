@@ -205,7 +205,7 @@ class JZL_MiniMaxPromptEnhancer:
             labels = cls._SEGMENT_INFO_KEYS
             head = "【本分段信息】"
             tail = "请输出重写后的 detailed_description 正文。"
-        pos_lines = build_segment_position(lang, seg_index, seg_total, seam_runway=seam_runway)
+        pos_lines = _bps(lang, seg_index, seg_total, seam_runway=seam_runway)
         info_lines = "\n".join(f"{lab}: {info.get(k) or ''}" for lab, k in zip(labels, cls._SEGMENT_INFO_KEYS))
         pref_lines = ""
         if preference and str(preference).strip():
@@ -290,7 +290,14 @@ class JZL_MiniMaxPromptEnhancer:
 
     # ── 主执行 ────────────────────────────────────────────────
 
-    def enhance(self, script_text, bus, force_offload, seed):
+    def enhance(self, script_text, bus, force_offload, seed, rules_mod=None):
+        """rules_mod：可选，自定义的润色规则模块（需提供 build_enhancer_prompt / build_segment_position）。
+
+        短剧创作传入自己的 sheding/prompt_enhancer_rules_creator，让它的「润色设定」与本节点
+        完全隔离；传 None 时用共享版 → 导演台等旧节点的行为与输出**完全不变**。
+        """
+        _bps = rules_mod.build_segment_position if rules_mod is not None else build_segment_position
+        _bep = rules_mod.build_enhancer_prompt if rules_mod is not None else build_enhancer_prompt
         if not isinstance(bus, dict):
             return ("[错误] 请从「剧本与镜头处理器」的 BUS 连线",)
         if not script_text or not script_text.strip():
@@ -310,8 +317,8 @@ class JZL_MiniMaxPromptEnhancer:
         except Exception:
             anchors, ledger = "", ""
 
-        system_prompt = build_enhancer_prompt(lang, story_style, segment_duration, preference,
-                                               custom_rules, anchors=anchors, ledger=ledger)
+        system_prompt = _bep(lang, story_style, segment_duration, preference,
+                             custom_rules, anchors=anchors, ledger=ledger)
 
         # 打印模式日志（API / 本地），与剧本处理器保持一致
         use_api = bus.get("use_api")

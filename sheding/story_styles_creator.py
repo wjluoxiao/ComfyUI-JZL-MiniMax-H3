@@ -25,6 +25,11 @@ _FALLBACK = {
 }
 
 
+# 已退役的风格名：「禁用风格」的职责已由 skill「01-提示词生成-不带风格」承担，md 已删除。
+# 旧工作流里若仍存着这些名字，一律视为「不注入风格层」（resolve_style 返回空串），
+# 绝不把字面量当规则文本注入；同时也是目录黑名单，防止覆盖式安装的残留文件冒回下拉。
+RETIRED_STYLE_NAMES = {"禁用风格"}
+
 # 旧工作流兼容 + 脏文件过滤：2026-09-07 风格 19→7 合并后，把已删除的旧风格名映射到合并后的新风格
 # （使保存了旧风格名的旧工作流仍能取到新风格全文）。这些旧名同时是「styles/ 目录脏文件黑名单」：
 # 升级后若旧 md 未删干净（覆盖式安装的常见残留），会自动忽略，避免下拉出现已废弃的老风格。
@@ -64,7 +69,7 @@ def _load_styles_from_dir(lang="zh"):
     names.sort()
     for name in names:
         key = _re.sub(r"^\d+[-_]\s*", "", name[:-3]).strip()
-        if not key or key in LEGACY_STYLE_MAP:  # 跳过空名与已废弃的旧风格
+        if not key or key in LEGACY_STYLE_MAP or key in RETIRED_STYLE_NAMES:  # 跳过空名、已废弃旧风格与退役风格
             continue
         try:
             with open(_os.path.join(base, name), encoding="utf-8") as _f:
@@ -82,12 +87,13 @@ def resolve_style(name, lang="zh"):
     """按风格名取风格全文；旧名自动映射到合并后的新风格。
 
     lang="en" 且存在英文译文时返回英文版，否则回退中文原文。
+    空名 / 已退役名（「禁用风格」）返回空串 = 本段不注入风格层。
     """
     is_en = str(lang or "").lower().startswith("en")
     table = STORY_STYLES_EN if (is_en and STORY_STYLES_EN) else STORY_STYLES
-    if not name:
-        return table.get(list(table.keys())[0], "") if table else ""
-    key = str(name).strip()
+    key = str(name or "").strip()
+    if not key or key in RETIRED_STYLE_NAMES:
+        return ""
     if key in table:
         return table[key]
     mapped = LEGACY_STYLE_MAP.get(key)
@@ -96,27 +102,39 @@ def resolve_style(name, lang="zh"):
     # 英文表缺这一项 → 回退回中文（正常风格仍可用，不会变成空）
     if table is not STORY_STYLES and key in STORY_STYLES:
         return STORY_STYLES[key]
-    return table.get(key, STORY_STYLES.get(key, name))
+    # 目录里已经没有这个风格（文件被删/改名）→ 返回空串 = 本段不注入风格层。
+    # 绝不把风格名字面量当规则文本注入（那是脏提示词）。
+    return ""
 
 
 # ── 下拉显示标签（前端 combo getOptionLabel 使用）────────────────────────
-# 说明：选项值仍存风格短名（工作流/后端解析零改动），仅下拉「显示文本」带统一备注。
-# 备注从各风格 md 首行「推荐故事类型」提炼 4 个两字代表词，保证 7 个选项长度一致。
-STYLE_LABELS = {
-    "禁用风格": "禁用风格（不套用任何侧重，纯按剧情与偏好）",
-    "热血战斗": "热血战斗（适合 竞技/武侠/修仙/末世）",
-    "悬疑惊悚": "悬疑惊悚（适合 推理/谍战/权谋/刑侦）",
-    "温馨日常": "温馨日常（适合 都市/校园/亲情/治愈）",
-    "甜宠爽文": "甜宠爽文（适合 霸总/逆袭/重生/豪门）",
-    "宏大奇观": "宏大奇观（适合 奇幻/科幻/史诗/废土）",
-    "乡土喜乐": "乡土喜乐（适合 乡村/市井/闹剧/群像）",
-    "歌神舞台": "歌神舞台（适合 演唱/选秀/舞台/音乐）",
-}
+# 纯文件驱动：备注从每个风格 md 里那行 `> 适合 …` 现读，**不在代码里写死**。
+# 新增一个 style/08-xxx.md 只要写上 `> 适合 …`，下拉立刻带上备注；删掉文件它就消失。
+_SUIT_RE = _re.compile(r"^>\s*适合\s*(.+)$")
+
+
+def style_suits(name):
+    """从风格 md 里读 `> 适合 …` 那行（去掉前缀）；没有则返回空串。"""
+    text = STORY_STYLES.get(str(name or "").strip(), "")
+    if not text:
+        text = STORY_STYLES_EN.get(str(name or "").strip(), "")
+    for line in str(text or "").splitlines():
+        m = _SUIT_RE.match(line.strip())
+        if m:
+            return m.group(1).strip()
+    return ""
 
 
 def style_label(name):
-    """风格短名 → 下拉显示文本（带统一备注）；查不到则原样返回。"""
-    if not name:
+    """风格短名 → 下拉显示文本；备注现取自 md，查不到备注就只显示名字。"""
+    key = str(name or "").strip()
+    if not key:
         return name
-    return STYLE_LABELS.get(str(name).strip(), str(name))
+    suits = style_suits(key)
+    return f"{key}（适合 {suits}）" if suits else key
+
+
+def style_labels():
+    """{风格名: 显示文本}，全部由目录扫描结果现算（前端下拉备注用）。"""
+    return {k: style_label(k) for k in STORY_STYLES}
 

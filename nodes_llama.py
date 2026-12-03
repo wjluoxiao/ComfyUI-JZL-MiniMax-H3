@@ -1081,13 +1081,21 @@ class JZL_MiniMax_ScriptProcessor:
                 enable_scene, enable_props, enable_video, enable_audio,
                 seed, force_offload, save_states,
                 llm_backend="local", llama_model=None, parameters=None, api_config=None, preference=None, custom_rule_path=None, gen_dir=None,
-                seam_runway=0.0, llm_purpose="拆解剧本", skill_task="", skill_rules=""):
+                seam_runway=0.0, llm_purpose="拆解剧本", skill_task="", skill_rules="",
+                prompt_builder=None, skip_style=False):
         """seam_runway：「无限时长」节点传入的段首衔接跑道（秒），0 = 未启用衔接。
         启用时第 2 段起的**生成时长 = 设定时长 + 跑道**（跑道承接上段末帧、成片裁掉 ⇒ 落盘 = 设定时长），
         会写进「**时长**」字段要求与 user 消息（见 presets/script.py::_duration_spec_with_runway）。
         skill_task / skill_rules：强化层设定词（内置或自定义 skill）；为空时使用内置 skill。
+        prompt_builder：可选，调用方自定义的系统提示词构建函数（签名同 presets.script.build_shot_prompt）。
+            短剧创作传入自己的 presets/script_creator.build_shot_prompt，让它的「设定」与本节点完全隔离；
+            为 None 时用共享版 → 导演台等旧节点的行为与输出**完全不变**。
         """
-        from .presets.script import build_shot_prompt, SEGMENT_COUNT_OPTIONS, _resolve_segment_count, _parse_duration_spec, _duration_spec_with_runway
+        from .presets.script import SEGMENT_COUNT_OPTIONS, _resolve_segment_count, _parse_duration_spec, _duration_spec_with_runway
+        # 调用方自带 builder ⇒ 走 @引用契约：slots 由调用方编译层生成，本层不校验
+        _custom_builder = prompt_builder is not None
+        if prompt_builder is None:
+            from .presets.script import build_shot_prompt as prompt_builder
 
         if not story_input or not story_input.strip():
             return ("[错误] 请输入故事内容", {})
@@ -1100,7 +1108,7 @@ class JZL_MiniMax_ScriptProcessor:
         custom_rules = ""
         if use_custom_rule:
             custom_rules = self._clean_custom_rules(self._load_custom_rules(custom_rule_path))
-        system_prompt = build_shot_prompt(
+        _pb_kwargs = dict(
             user_story=story_input.strip(), mode=mode, story_style=story_style,
             segment_count_label=segment_count, lang=lang, segment_duration=segment_duration,
             ref_image_intro=ref_image_intro, ref_video_intro=ref_video_intro, ref_audio_intro=ref_audio_intro,
@@ -1112,6 +1120,9 @@ class JZL_MiniMax_ScriptProcessor:
             skill_task=skill_task,
             skill_rules=skill_rules,
         )
+        if skip_style:
+            _pb_kwargs["skip_style"] = True      # 只有一体化 skill 才传（导演台的 builder 没这个参数）
+        system_prompt = prompt_builder(**_pb_kwargs)
         segment_count = _resolve_segment_count(segment_count)
         _auto_count = segment_count is None      # 「剧情决定」：段数由 LLM 按剧情时间线长度自动决定
         _dlo_set, _dhi_set, _ddesc = _parse_duration_spec(segment_duration)      # 设定时长（= 落盘时长）
@@ -1210,7 +1221,8 @@ class JZL_MiniMax_ScriptProcessor:
                 scene_info = self._fix_slots_by_map(scene_info, _slot_name_map)
                 video_info = self._fix_slots_by_map(video_info, _slot_name_map)
                 audio_info = self._fix_slots_by_map(audio_info, _slot_name_map)
-                slot_warnings.extend(self._validate_slots(scene_info, video_info, audio_info, shot_num))
+                if not _custom_builder:      # @引用契约下 slots 由编译层生成，此处校验只会误报
+                    slot_warnings.extend(self._validate_slots(scene_info, video_info, audio_info, shot_num))
                 # 无对话分段：清空音频调度、删除 <Audio N> 定义与误用的 (Sx)
                 has_dialogue = self._has_dialogue(h3_text)
                 if not has_dialogue:

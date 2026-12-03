@@ -866,7 +866,9 @@ async def jzl_manager_get(request):
         # scope=creator → 短剧创作专用风格目录（skills/jzl_creator/style，互不影响）
         try:
             if str(request.query.get("scope") or "").strip().lower() == "creator":
-                from .sheding.story_styles_creator import STORY_STYLES as _story_styles, STYLE_LABELS as _style_labels
+                # 短剧创作的备注是纯文件驱动（现读各 style md 的「> 适合 …」行），没有写死清单
+                from .sheding.story_styles_creator import STORY_STYLES as _story_styles, style_labels as _mk_style_labels
+                _style_labels = _mk_style_labels()
             else:
                 from .sheding.story_styles import STORY_STYLES as _story_styles, STYLE_LABELS as _style_labels
         except Exception:

@@ -197,6 +197,9 @@ class _LineBar:
 
     def __init__(self, owner):
         self._o = owner
+        # 与 tqdm 对齐的最小接口：total / n（测试与外部代码只读这两个字段）
+        self.total = owner.steps * owner.n_win
+        self.n = 0
 
     def update(self, n=1):
         pass

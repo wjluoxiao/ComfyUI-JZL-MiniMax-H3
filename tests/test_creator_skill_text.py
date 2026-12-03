@@ -13,7 +13,24 @@ import re
 import unittest
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKILL = os.path.join(_ROOT, "skills", "jzl_creator", "mode", "10-标准拆解.md")
+_MODE_DIR = os.path.join(_ROOT, "skills", "jzl_creator", "mode")
+
+
+def _default_mode_skill():
+    """内置拆解 skill 的「默认」文件 = 目录内按文件名排序的第一个。
+
+    与 sheding/skills_loader_creator.default_skill_id("mode") 的选择规则一致：
+    节点未手动选文件时用的就是这一份，所以契约测试必须盯着它，
+    不能硬编码文件名（历史上就因为改过名导致测试盯着一份没人用的稿子）。
+    """
+    names = sorted((n for n in os.listdir(_MODE_DIR)
+                    if os.path.splitext(n)[1].lower() in (".md", ".txt", ".markdown")
+                    and not n.startswith(".")), key=lambda s: s.lower())
+    assert names, "skills/jzl_creator/mode 下应有内置拆解 skill"
+    return os.path.join(_MODE_DIR, names[0])
+
+
+SKILL = _default_mode_skill()
 
 
 def _read(path):
@@ -22,12 +39,16 @@ def _read(path):
 
 
 def _zh(text):
-    i = text.index("<!-- JZL:LANG:ZH -->")
-    j = text.index("<!-- JZL:LANG:EN -->")
-    return text[i:j]
+    """中文规则段。单语文件（无 LANG 标记）→ 全文通用（讲解中文、协议标签英文）。"""
+    if "<!-- JZL:LANG:EN -->" not in text:
+        return text
+    return text[text.index("<!-- JZL:LANG:ZH -->"):text.index("<!-- JZL:LANG:EN -->")]
 
 
 def _en(text):
+    """英文规则段。单语文件 → 全文通用（同一份规则，靠「正文语言」设置切换输出语言）。"""
+    if "<!-- JZL:LANG:EN -->" not in text:
+        return text
     return text[text.index("<!-- JZL:LANG:EN -->"):]
 
 
@@ -37,11 +58,25 @@ class DecomposeSkillContentTest(unittest.TestCase):
         self.zh = _zh(self.text)
         self.en = _en(self.text)
 
+    def _check_en(self, *needles):
+        """英文段断言：单语文件（无 LANG:EN 段）时跳过。
+
+        内置拆解 skill 现在是「单语版」——讲解中文、协议标签英文，靠「正文语言」设置
+        切换输出语言，规则只写一份。只有双语文件才需要校验英文段措辞。
+        """
+        if "<!-- JZL:LANG:EN -->" not in self.text:
+            return
+        for needle in needles:
+            self.assertIn(needle, self.en)
+
     def test_markers_intact(self):
-        self.assertEqual(self.text.count("<!-- JZL:LANG:ZH -->"), 1)
-        self.assertEqual(self.text.count("<!-- JZL:LANG:EN -->"), 1)
-        self.assertEqual(self.text.count("<!-- JZL:TASK -->"), 2)
-        self.assertEqual(self.text.count("<!-- JZL:RULES -->"), 2)
+        # 两种合法形态：单语（无 LANG 标记，TASK/RULES 各 1）或双语（LANG 各 1，TASK/RULES 各 2）
+        n_zh = self.text.count("<!-- JZL:LANG:ZH -->")
+        n_en = self.text.count("<!-- JZL:LANG:EN -->")
+        self.assertIn((n_zh, n_en), ((0, 0), (1, 1)), "LANG 标记要么都没有，要么中英各一个")
+        per_lang = 1 if n_zh == 0 else 2
+        self.assertEqual(self.text.count("<!-- JZL:TASK -->"), per_lang)
+        self.assertEqual(self.text.count("<!-- JZL:RULES -->"), per_lang)
         # TASK 必须在 RULES 之前（TASK 注入【任务】，RULES 注入执行清单）
         for seg in (self.zh, self.en):
             self.assertLess(seg.index("<!-- JZL:TASK -->"), seg.index("<!-- JZL:RULES -->"))
@@ -52,8 +87,8 @@ class DecomposeSkillContentTest(unittest.TestCase):
         self.assertNotIn("polish stage", self.en.lower())
         self.assertIn("分段分的是情节", self.zh)
         self.assertIn("[Shot N] 分的是镜头", self.zh)
-        self.assertIn("Segments split the plot", self.en)
-        self.assertIn("[Shot N] split the camera", self.en)
+        self._check_en("Segments split the plot")
+        self._check_en("[Shot N] split the camera")
 
     def test_no_hardcoded_section_numbers(self):
         """禁止硬编码外部章节号（§2.5 已不存在；锚点表格式一律交给系统）。"""
@@ -69,26 +104,26 @@ class DecomposeSkillContentTest(unittest.TestCase):
         self.assertIn("严禁为了这条删减原文角色", self.zh)
         self.assertNotIn("禁止超过2个角色同时出现在同一段中", self.text)
         self.assertNotIn("禁止超过 2 个角色同时出现在同一段中", self.text)
-        self.assertIn("never drop source characters", self.en)
+        self._check_en("never drop source characters")
 
     def test_shot_size_rule_is_shot_level(self):
         """景别递进改成镜头级（防跳切），不再要求「相邻分段不同景别」这种段级硬约束。"""
         self.assertIn("相邻 [Shot N]", self.zh)
         self.assertIn("避免同机位同景别硬切", self.zh)
         self.assertNotIn("相邻分段不能使用相同景别", self.text)
-        self.assertIn("Adjacent [Shot N]", self.en)
+        self._check_en("Adjacent [Shot N]")
         # 一镜到底/单镜分段豁免（否则与「一镜到底」偏好死锁）
         self.assertIn("单镜分段 / 一镜到底例外", self.zh)
-        self.assertIn("Single-shot / one-take exception", self.en)
+        self._check_en("Single-shot / one-take exception")
         self.assertNotIn("至少 2 种景别", self.text)
         self.assertNotIn("at least 2 sizes", self.text)
 
     def test_action_field_and_density_are_not_in_conflict(self):
         """「1~3 句」只约束动作描述字段；单镜内的复杂动作允许空行分拍。"""
         self.assertIn("**动作描述**字段", self.zh)
-        self.assertIn("the **Action** field", self.en)
+        self._check_en("the **Action** field")
         self.assertIn("要么切镜，要么在镜内用空行分拍", self.zh)
-        self.assertIn("either gets a cut or is written as blank-line-separated beats", self.en)
+        self._check_en("either gets a cut or is written as blank-line-separated beats")
         # 旧的“禁 2 秒复杂动作 / 只切一次”死锁写法已移除
         self.assertNotIn("禁止一个镜头里塞两秒以上的连续复杂动作", self.text)
         self.assertNotIn("同一个动作只切一次", self.text)
@@ -96,26 +131,26 @@ class DecomposeSkillContentTest(unittest.TestCase):
     def test_state_wording_is_precise(self):
         """状态：不是笼统“只增不减”（特效会散、道具会易手），而是“严禁无因变化”。"""
         self.assertIn("状态严禁无因变化", self.zh)
-        self.assertIn("State never changes without cause", self.en)
+        self._check_en("State never changes without cause")
         self.assertNotIn("状态只增不减", self.text)
         self.assertNotIn("State only accumulates", self.text)
 
     def test_fact_density_is_graded(self):
         self.assertIn("按节奏分级", self.zh)
         self.assertIn("0.5~1 个/秒", self.zh)
-        self.assertIn("Fact density scales with rhythm", self.en)
-        self.assertIn("0.5~1 per second", self.en)
-        self.assertIn("0.5~1 per second", self.en)
+        self._check_en("Fact density scales with rhythm")
+        self._check_en("0.5~1 per second")
+        self._check_en("0.5~1 per second")
 
     def test_ratio_is_reference_only(self):
         self.assertIn("参考比例", self.zh)
         self.assertIn("优先保证每个情节段落完整", self.zh)
-        self.assertIn("Reference ratio", self.en)
+        self._check_en("Reference ratio")
 
     def test_first_second_dialogue_fallback(self):
         self.assertIn("严禁删改、吞掉或压缩原文台词", self.zh)
         self.assertIn("原文自带的对白", self.zh)
-        self.assertIn("never delete, swallow or compress source dialogue", self.en)
+        self._check_en("never delete, swallow or compress source dialogue")
 
     def test_slim_and_low_emphasis(self):
         """瘦身：正文明显变短；CRITICAL / 铁律 不再泛滥。"""
@@ -124,7 +159,7 @@ class DecomposeSkillContentTest(unittest.TestCase):
         self.assertLessEqual(self.text.count("CRITICAL"), 6, self.text.count("CRITICAL"))
         self.assertLessEqual(self.text.count("违反即"), 2, self.text.count("违反即"))
         self.assertIn("纯拆解红线（P0", self.zh)
-        self.assertIn("Pure-decomposition red lines (P0", self.en)
+        self._check_en("Pure-decomposition red lines (P0")
 
     def test_loader_splits_task_and_rules(self):
         """按语言切段后，parse_mode_skill 必须给出非空 task + rules（且无残留占位符）。"""

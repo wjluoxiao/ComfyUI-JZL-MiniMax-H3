@@ -161,18 +161,11 @@ def _vc_count(video_count, default=VIDEO_COUNT_FALLBACK):
 def _story_style_options():
     """故事风格选项列表（供 schema combo 使用）。
 
-    优先读 sheding.story_styles_creator（短剧创作专用风格目录 skills/jzl_creator/style，含外部 md 长文）；
-    缺失时回退 presets.script（8 个精简 fallback）。本节点与其它导演台节点的风格文件完全隔离。
+    只读短剧创作专用风格目录（skills/jzl_creator/style，含外部 md 长文）——
+    与导演台共享的 presets.script / skills/jzl/style 完全隔离，导演台改风格不会波及本节点。
     """
     try:
         from .sheding.story_styles_creator import STORY_STYLES
-        keys = list(STORY_STYLES.keys())
-        if keys:
-            return keys
-    except Exception:
-        pass
-    try:
-        from .presets.script import STORY_STYLES
         keys = list(STORY_STYLES.keys())
         if keys:
             return keys
@@ -786,7 +779,7 @@ def _collect_refs_with_names(scene, vid, aud, mention_names):
 
     names = {"image"/"video"/"audio": [槽位名…]}，与三个列表同序 —— 供编码阶段回填
     「真实调用信息」。总数上限 12：超出时先丢视频、再丢图片，**音频最后才丢**
-    （音色/配乐/念白是用户明确引用的参考，不能被静默丢掉；9图+3音频=12 正常不会触发）。
+    （音色/配乐是用户明确引用的参考，不能被静默丢掉；9图+3音频=12 正常不会触发）。
     """
     img_pairs = _collect_slots_ex(scene, "image", 9)
     vid_pairs = _collect_slots_ex(vid, "video", 3)
@@ -1211,7 +1204,7 @@ def _encode_refs(tag, seg_label, clip, vae, audio_vae, prompt, width, height, le
         clip, vae, audio_vae, prompt, width, height, length,
         ref_images=ref_images, ref_videos=ref_videos,
         ref_video_audios=[],       # 管理器不产出「视频音轨」；无视频时编码函数会硬关该端口
-        ref_audios=ref_audios,     # 音频素材（角色音色/配乐/念白）都是独立参考音频
+        ref_audios=ref_audios,     # 音频素材（音色/配乐）都是独立参考音频
         ref_scale=ref_scale, slot_names=ref_names, probe=probe)
     info = _fmt_call_info(probe)
     print(f"[JZL-{tag}] {seg_label}调用信息：{info if info else '（纯文本，无参考素材）'}")
@@ -3551,9 +3544,10 @@ _IMAGE_SLOT_TYPES = ("角色", "场景", "道具", "分镜", "其他")
 # 音频子分类 → 槽位名前缀（各自独立编号空间）。
 # 三个子分类必须用不同前缀，否则会撞出多个「音频A」，LLM 调度素材时无法区分。
 _AUDIO_SLOT_PREFIX = {
-    "角色音色": "音色",
-    "背景配乐": "配乐",
-    "念白": "念白",
+    "音色": "音色", "配乐": "配乐",
+    # 旧数据归并：历史工作流里的其它音频类型统统并到这两个前缀
+    "角色音色": "音色", "念白": "音色",
+    "背景配乐": "配乐", "音效": "配乐", "音乐": "配乐", "其他": "配乐",
 }
 
 # ref_intro 输出排序：类型顺序（角色→场景→道具→分镜→其他；视频/音频）→ 字母顺序
@@ -3568,7 +3562,7 @@ def _asset_type_for_slot(kind, typ):
     """资产类型 → 调度槽位类型（build_shot_prompt 对照表识别的类型）。
 
     「自定义」→「其他」：官方 material_table/slot_map 只识别 角色/场景/道具/分镜/视频/音频/音效/音乐/其他。
-    音频子分类各自带独立前缀（音色/配乐/念白），其余音频统一走「音频」。
+    音频只有两个子分类（音色 / 配乐），各自带独立前缀。
     """
     if kind == "image":
         if typ == "自定义":
@@ -3582,7 +3576,7 @@ def _asset_type_for_slot(kind, typ):
 
 
 def _audio_voice_label(item):
-    """「角色音色」条目的展示名：指定了角色 →「{角色名}音色」，否则回退条目名。
+    """「音色」条目的展示名：指定了角色 →「{角色名}音色」，否则回退条目名。
 
     角色改名由前端联动（下拉选项来自图片里的角色列表），这里只做展示与资产池命名。
     """
@@ -3595,40 +3589,38 @@ def _audio_voice_label(item):
 def _asset_display_name(kind, item):
     """条目在「素材描述 / 资产池」里使用的名称。
 
-    「音频 → 角色音色」没有独立名称字段（名称由所绑定的角色决定）→ 用 {角色名}音色；
+    「音频 → 音色」没有独立名称字段（名称由所绑定的角色决定）→ 用 {角色名}音色；
     其余类型一律用用户填写的名称。**资产池 key 与槽位描述必须共用本函数，否则槽位映射取不到数据。**
     """
     typ = (item.get("type") or "").strip()
-    if kind == "audio" and typ == "角色音色":
+    if kind == "audio" and typ in ("音色", "角色音色"):
         return _audio_voice_label(item)
     return (item.get("name") or "").strip()
 
 
 def _asset_name(kind, index, item, name_override=None):
-    """生成资产名：图片1 角色 孙悟空 / 视频1 主体 跳舞的美女 / 音频1 角色音色 孙悟空音色。"""
+    """生成资产名：图片1 角色 孙悟空 / 视频1 主体 跳舞的美女 / 音频1 音色 孙悟空音色。"""
     prefix = {"image": "图片", "video": "视频", "audio": "音频"}.get(kind, "资产")
     typ = (item.get("type") or "").strip()
     name = _asset_display_name(kind, item) if name_override is None else (name_override or "").strip()
     return " ".join(x for x in (f"{prefix}{index + 1}", typ, name) if x)
 
 
-def _build_asset_intro(assets_cfg):
-    """从勾选素材生成三路 ref_intro（槽位格式）+ 槽位→资产名映射。
+def _build_slot_meta(assets_cfg):
+    """勾选素材 → {槽位名: 元信息}。槽位名 = 类型 + 字母（角色A / 场景B / 音色C…）。
 
-    返回 (ref_image_intro, ref_video_intro, ref_audio_intro, slot_to_asset)。
-    槽位按类型独立从 A 编号（角色A/场景A/道具A/视频A/音频A…），
-    输出排序：类型顺序（角色→场景→道具→自定义→其他）→ 字母顺序（A/B/C…）。
-    资产名 = 图片N 类型 名称（与 JZL_ASSET_POOL key 一致）。
+    元信息：slot / type / kind / name（素材名）/ asset（资产池 key）/ desc（描述）。
+    @引用编译层只认这张表，因此**槽位名与资产池 key 必须在这里一次定死**。
     """
-    slot_to_asset = {}
+    meta = {}
     counters = {}
-    entries = {"image": [], "video": [], "audio": []}
-    for kind, key in (("image", "images"), ("video", "videos"), ("audio", "audios")):
+    # 参考元素只有「图片」「音频」两类（参考视频输入已彻底移除，历史配置里的 videos 一律忽略）
+    for kind, key in (("image", "images"), ("audio", "audios")):
         for i, item in enumerate(assets_cfg.get(key) or []):
             if not item.get("enabled", True):
                 continue
             typ = (item.get("type") or "").strip()
-            name = _asset_display_name(kind, item)   # 「角色音色」的名称来自绑定角色
+            name = _asset_display_name(kind, item)   # 「音色」的名称来自绑定角色
             if not name:
                 continue
             slot_type = _asset_type_for_slot(kind, typ)
@@ -3640,18 +3632,32 @@ def _build_asset_intro(assets_cfg):
                 letter = chr(ord("A") + counters.get(slot_type, 0))
             slot = f"{slot_type}{letter}"
             # 同类同字母冲突兜底：已被占用则顺延下一个可用字母（旧配置/手动重复）
-            while slot in slot_to_asset and letter < "Z":
+            while slot in meta and letter < "Z":
                 letter = chr(ord(letter) + 1)
                 slot = f"{slot_type}{letter}"
             counters[slot_type] = counters.get(slot_type, 0) + 1
-            slot_to_asset[slot] = _asset_name(kind, i, item)
-            desc = (item.get("description") or "").strip()
-            # 槽位格式（官方解析）：角色A = 名称（描述）
-            text = f"{slot} = {name}"
-            if desc:
-                text += f"（{desc}）"
-            entries[kind].append((_SLOT_TYPE_ORDER.get(slot_type, 9), letter, text))
+            meta[slot] = {
+                "slot": slot, "type": slot_type, "kind": kind, "name": name,
+                "asset": _asset_name(kind, i, item),
+                "desc": (item.get("description") or "").strip(),
+            }
+    return meta
 
+
+def _build_asset_intro(assets_cfg):
+    """从勾选素材生成三路 ref_intro（槽位格式）+ 槽位→资产名映射。
+
+    返回 (ref_image_intro, ref_video_intro, ref_audio_intro, slot_to_asset)。
+    每行格式：`角色A = 孙悟空（橙色武道服）` —— 类型（角色/场景/道具/视频/音色…）已经由槽位名前缀表达，
+    不在描述里重复。
+    """
+    meta = _build_slot_meta(assets_cfg)
+    slot_to_asset = {k: v["asset"] for k, v in meta.items()}
+    entries = {"image": [], "video": [], "audio": []}
+    for slot, m in meta.items():
+        letter = slot[len(m["type"]):] or "A"
+        text = f"{slot} = {m['name']}（{m['desc']}）" if m["desc"] else f"{slot} = {m['name']}"
+        entries[m["kind"]].append((_SLOT_TYPE_ORDER.get(m["type"], 9), letter, text))
     out = {}
     for kind in ("image", "video", "audio"):
         entries[kind].sort(key=lambda e: (e[0], e[1]))
@@ -3662,6 +3668,73 @@ def _build_asset_intro(assets_cfg):
         "\n".join(out["audio"]),
         slot_to_asset,
     )
+
+
+def _compile_script_refs(script_text, slot_meta, tag="短剧创作", story=""):
+    """把剧本里的 `@槽位名` 编译成官方 `<Picture N>` / `<Video N>` / `<Audio N>`，
+    并生成三个 `===*_INSTRUCTION===` 调度指令块。
+
+    这是「编号唯一真相」：LLM 只负责选素材，排序/配额/编号全部由这里确定性完成，
+    所以正文标签与 slots 物理上不可能错位。超限直接抛错（不进编码、不浪费显存）。
+    剧本里没有任何 @引用 → 视为已编译剧本，原样返回（兼容老剧本/手工编辑）。
+    story 非空时：剔除「故事原文根本没写到」的素材（所见即所得，防止 LLM 无中生有）。
+    """
+    from .sheding import ref_compile as _rc
+    if not slot_meta or not script_text:
+        return script_text
+    out, reports, errs = _rc.compile_script(script_text, slot_meta, tag=tag, story=story)
+    if errs:
+        raise ValueError(_rc.format_errors(errs, slot_meta))
+    if reports:
+        print(f"[JZL-{tag}] 参考素材调度（@引用 → 官方标签）：")
+        for line in _rc.format_report(reports, tag):
+            print(line)
+        for rep in reports:
+            _drop = rep.get("dropped") or []
+            if _drop:
+                print(f"[JZL-{tag}]   ⚠️ {rep.get('label', '')}引用了素材库里没有的 "
+                      f"{'、'.join('@' + d for d in _drop)} → 已忽略（不影响出片）")
+            _irr = rep.get("irrelevant") or []
+            if _irr:
+                print(f"[JZL-{tag}]   ⚠️ {rep.get('label', '')}引用了故事里没写到的素材 "
+                      f"{'、'.join(_irr)} → 已忽略（素材库是可用清单，不是必用清单）")
+    _dup = _rc.find_repeated_dialogue(out)
+    if _dup:
+        _lines = "；".join(f"「{t}」×{c}" for t, c in _dup.items())
+        print(f"[JZL-{tag}]   ⚠️ 台词重复（原文每句只该出现一次）：{_lines}")
+    return out
+
+
+def _collect_refs_by_slots(scene, vid, aud, slot_meta, slot_to_asset):
+    """按**编译后**的 slots 精确取素材：槽位名 → 元信息 → 资产池。
+
+    与旧实现的区别：不再按素材名模糊匹配（`_match_asset`），只用编译层定死的槽位名，
+    因此不可能出现「本来要角色A，模糊匹配到角色B」。
+    """
+    from .story_nodes import _parse_slots, normalize_slots
+    refs = {"image": [], "video": [], "audio": []}
+    names = {"image": [], "video": [], "audio": []}
+    for raw, kind in ((scene, "image"), (vid, "video"), (aud, "audio")):
+        cap = {"image": 9, "video": 3, "audio": 3}[kind]
+        try:
+            normalized = normalize_slots(raw) if isinstance(raw, str) else raw
+        except Exception:
+            normalized = raw
+        for slot_str in _parse_slots(normalized):
+            if len(refs[kind]) >= cap:
+                break
+            slot = _slot_name(slot_str)
+            m = (slot_meta or {}).get(slot) or {}
+            asset = m.get("asset") or (slot_to_asset or {}).get(slot, "")
+            item = JZL_ASSET_POOL.get(asset) if asset else None
+            data = item.get("data") if isinstance(item, dict) else None
+            if data is None:
+                _log_once(f"[JZL-素材] ⚠️ 槽位「{slot}」没有可用素材"
+                          f"（{asset or '未在素材库中'}）→ 该参考已忽略；请检查是否已上传文件")
+                continue
+            refs[kind].append(data)
+            names[kind].append(slot)
+    return refs["image"], refs["video"], refs["audio"], names
 
 
 def _normalize_dispatch_slots(script_text, slot_to_asset):
@@ -3878,7 +3951,11 @@ def _prune_fantasy_assets(script_text, slot_to_asset):
 
 
 def _detect_enables(story, assets_cfg):
-    """按勾选素材类型 + 提示词 @引用 智能判断四个调度开关。"""
+    """四个调度开关：库里**有已勾选的该类素材**就启用，否则关闭。
+
+    以前还要「按提示词里有没有 @引用」去猜（那段正则既不可靠又和编译层重复），
+    现在调度完全由编译层按 @引用 决定，这里只看素材库即可 —— 判断标准唯一。
+    """
     enable_scene = enable_props = enable_video = enable_audio = False
     for item in (assets_cfg.get("images") or []):
         if item.get("enabled", True):
@@ -3887,22 +3964,10 @@ def _detect_enables(story, assets_cfg):
                 enable_scene = True
             elif t == "道具":
                 enable_props = True
-    for item in (assets_cfg.get("videos") or []):
-        if item.get("enabled", True):
-            enable_video = True
+    enable_video = False          # 参考视频输入已移除 → 视频调度恒关闭
     for item in (assets_cfg.get("audios") or []):
         if item.get("enabled", True):
             enable_audio = True
-    # 提示词 @引用兜底（视频/音频类型无歧义；图片类型按场景/道具字样判断）
-    text = story or ""
-    if re.search(r'视频\d+', text):
-        enable_video = True
-    if re.search(r'音频\d+', text):
-        enable_audio = True
-    if re.search(r'图片\d+[^\s@，。；,.、]*场景', text):
-        enable_scene = True
-    if re.search(r'图片\d+[^\s@，。；,.、]*道具', text):
-        enable_props = True
     return enable_scene, enable_props, enable_video, enable_audio
 
 
@@ -4282,10 +4347,12 @@ def _resolve_mode_skill(manager, tag="管理器", lang="zh"):
     cfg = _skill_cfg(manager)
     text = ""
     mode_label = ""
+    effective_sid = ""
     if cfg["mode_skill"]:
         text = _skill_text("mode", cfg["mode_skill"], tag, lang=lang)
         if text:
             mode_label = f"{'自定义' if cfg['mode_source'] == 'user' else '内置'}skill：{cfg['mode_skill']}"
+            effective_sid = cfg["mode_skill"]
     if not text:
         # 面板默认（未手动选文件）：用专属默认 skill，绝不走共享 skills/jzl、sheding/skills
         try:
@@ -4294,6 +4361,7 @@ def _resolve_mode_skill(manager, tag="管理器", lang="zh"):
             text = read_skill("mode", _sid, lang=lang) or ""
             if text:
                 mode_label = f"内置skill：{_sid}"
+                effective_sid = _sid
         except Exception as _e:
             print(f"[JZL-{tag}] ⚠️ 读取专属默认拆解 skill 失败：{_e}")
             text = ""
@@ -4308,7 +4376,19 @@ def _resolve_mode_skill(manager, tag="管理器", lang="zh"):
         task = ("按「C. 执行与审查流程 → 执行时遵守」中的 skill 设定完成本次任务："
                 "把 A 的用户故事按情节拆解，并写成 MiniMax H3 可用的分段提示词（格式见 D）。")
     try:
+        from .sheding.skills_loader_creator import split_skill_id
+        from .sheding.story_styles_creator import STORY_STYLES
         manager["_jzl_skill_label"] = mode_label
+        manager.pop("_jzl_skill_style", None)     # 每轮先清空，避免上一轮残留
+        # 一体化 skill（02-提示词生成-热血战斗 …）：名字去掉编号与「提示词生成-」后
+        # 正好等于某个内置风格名 → 风格已写进强化层，运行时不再注入风格层
+        # （否则同一份风格进两次提示词，白烧一倍 token）。
+        # 注意必须用 skill id 的 name 段判断：mode_label 带「内置skill：builtin:」前缀，正则匹配不到。
+        _name = split_skill_id(effective_sid)[1] if effective_sid else ""
+        _stem = re.sub(r"^\d+[-_]\s*", "", _name).strip()
+        _stem = re.sub(r"^提示词生成[-_]\s*", "", _stem).strip()
+        if _stem and _stem in STORY_STYLES:
+            manager["_jzl_skill_style"] = _stem
     except Exception:
         pass
     return (task, rules)
@@ -4365,14 +4445,14 @@ def _run_story_expander(story, manager, story_style, story_name, prompt_lang, se
     ref_image_intro/ref_video_intro/ref_audio_intro: 参考素材描述（"素材"模式使用）。
     返回 (expanded_text, err)。扩写正文存 gen_dir/故事扩写/（无 gen_dir 时自动新建批次）。
     """
-    from .sheding.story_expand_rules import build_expand_prompt
+    from .sheding.story_expand_rules_creator import build_expand_prompt
 
     enhance = manager.get("enhance") or {}
     lang = "zh" if "ZH" in str(prompt_lang or "") else "en"
     expand_words = max(100, min(3000, int(expand_words or 500)))
     expand_source = str(expand_source or "素材")
 
-    style_name = (story_style or "热血战斗").strip()
+    style_name = (story_style or "").strip()
     style_text = _resolve_style_text(manager, style_name, tag="扩写", lang=lang)
     # 素材模式：拼三段素材描述（图片=角色/场景/道具，视频/音频仅作参考说明，扩写正文主要用图片素材的角色场景道具）
     material_intro = "\n".join(x for x in (ref_image_intro, ref_video_intro, ref_audio_intro) if x and x.strip())
@@ -4428,7 +4508,7 @@ def _preview_generate_prompt(manager, story_text, story_style="", duration="5-5"
             task, rules = "", ""
     if not (task or rules):
         return "", "[错误] 没有可用的 skill 设定词（请检查 skills/jzl_creator/mode）", source
-    style_text = _resolve_style_text(manager, story_style or "热血战斗", lang=_lang)
+    style_text = _resolve_style_text(manager, story_style or "", lang=_lang)
     system_prompt = "\n\n".join(x for x in (
         rules or task, (f"【故事风格】\n{style_text}" if style_text else ""),
     ) if x)
@@ -4506,10 +4586,11 @@ def _clip_script_processor(story, manager, video_count, story_style, story_name,
 
     之前这里只把 skill 当系统提示词、完全没带强制层 → 六段 Ref2VA 字段格式、[SHOT_START] 分段块、
     调度指令 slots、时间戳、视觉锚点表/状态账本、参考素材对照表全部缺失，CLIP 只能自由发挥 → 格式全错。
-    现在统一走 presets.script.build_shot_prompt（与官方 ScriptProcessor 同一份骨架）。
+    现在统一走 presets.script_creator.build_shot_prompt（短剧创作专属骨架，与导演台共享的
+    presets.script 完全隔离 —— 改导演台不会影响本节点，反之亦然）。
     """
     from .nodes_llama import _repair_segment_timestamps, _next_generation_dir
-    from .presets.script import build_shot_prompt
+    from .presets.script_creator import build_shot_prompt
 
     enhance = manager.get("enhance") or {}
     _lang = "zh" if "ZH" in str(prompt_lang or "") else "en"
@@ -4624,6 +4705,8 @@ def _run_script_processor(story, manager, video_count, story_style, story_name, 
             enable_video=enable_video, enable_audio=enable_audio,
             mode=mode, seam_runway=seam_runway)
     from .llama_backend import LLAMA_CPP_STORAGE
+    # 提示词骨架用本包自己的（@引用制）——不依赖导演台共享的 presets/script.py
+    from .presets.script_creator import build_shot_prompt as _build_shot_prompt
     _skill_task, _skill_rules = _resolve_mode_skill(manager, lang=_lang)
     is_api = "api" in str(enhance.get("llm_backend", ""))
     custom_config, parameters = _llm_local_config(enhance)
@@ -4657,7 +4740,7 @@ def _run_script_processor(story, manager, video_count, story_style, story_name, 
         mode=mode,
         story_name=(story_name or "").strip(),
         story_input=(story or "").strip(),
-        story_style=_resolve_style_text(manager, story_style, lang=_lang) or "热血战斗",
+        story_style=_resolve_style_text(manager, story_style, lang=_lang),
         use_custom_rule=bool(custom_rule_text),
         segment_count=seg_label,
         segment_duration=duration,
@@ -4684,6 +4767,10 @@ def _run_script_processor(story, manager, video_count, story_style, story_name, 
         skill_rules=_skill_rules,
         # 增强开启时这次加载会一直服务到增强结束 → 日志按「增强提示词」命名（与增强共用同一个本地模型）
         llm_purpose=("增强提示词" if enhance_enabled else "拆解剧本"),
+        # 提示词骨架用本包自己的（@引用制）；不传则 ScriptProcessor 回退导演台共享的 presets/script.py
+        prompt_builder=_build_shot_prompt,
+        # 一体化 skill（02-提示词生成-热血战斗）已内置风格 → 不再重复注入风格层
+        skip_style=bool(manager.get("_jzl_skill_style")),
     )
     if script_output.startswith(("[错误]", "[API 错误]", "[API 配置错误]", "[LLM 错误]")):
         return story, script_output
@@ -4707,7 +4794,7 @@ def _run_prompt_enhancer(segmented_text, manager, duration, story_style, prompt_
     duration = int(_dlo)
 
     # 注入完整故事风格文本（视觉风格/色调光线/摄影语言/核心导演语法），增强器按风格逐条落实
-    style_name = (story_style or "热血战斗").strip()
+    style_name = (story_style or "").strip()
     style_text = _resolve_style_text(manager, style_name, tag="增强", lang=lang)
 
     bus = _enhance_bus(enhance)
@@ -4726,7 +4813,9 @@ def _run_prompt_enhancer(segmented_text, manager, duration, story_style, prompt_
             lambda _bus, system_prompt, user_msg, force_offload=False, seed=0:
                 _llm_chat(enhance, system_prompt, user_msg, seed))
     try:
-        result = JZL_MiniMaxPromptEnhancer().enhance(segmented_text, bus, False, seed)[0]
+        from .sheding import prompt_enhancer_rules_creator as _enh_rules
+        result = JZL_MiniMaxPromptEnhancer().enhance(segmented_text, bus, False, seed,
+                                                     rules_mod=_enh_rules)[0]
     except Exception as e:
         return segmented_text, f"提示词增强失败：{e}"
     finally:
@@ -5034,6 +5123,19 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
             return "no-manager"
 
     @classmethod
+    def validate_inputs(cls, story_style=None):
+        """只放宽 story_style 的 combo 校验。
+
+        「禁用风格」已退役（职责交给独立 skill：mode/01-提示词生成-不带风格），
+        但存量工作流里仍可能存着这个旧值。若不放行，ComfyUI 会在 validate 阶段
+        直接 ValueError 拦掉整个 prompt（根本进不到 resolve_style 的降级逻辑）。
+        这里放行后由 resolve_style 返回空串 = 本段不注入风格层。
+        注意：函数签名只写 story_style，不要加 **kwargs —— 否则会连
+        run_mode / video_count 等其它 combo 的校验一并跳过。
+        """
+        return True
+
+    @classmethod
     def execute(cls, run_mode="拆解故事模式", video_count=VIDEO_COUNT_DEFAULT, aspect_ratio="16:9 (Widescreen)",
                 megapixels=1.0, duration="5-5", scale_factor=1.0, upscale_scale=1.5, display_info="",
                 story_style="热血战斗", story_name="",
@@ -5145,6 +5247,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         count = video_count
 
         ref_image_intro, ref_video_intro, ref_audio_intro, slot_to_asset = _build_asset_intro(assets_cfg)
+        slot_meta = _build_slot_meta(assets_cfg)
         JZL_SLOT_MAP.update(slot_to_asset)
         enable_scene, enable_props, enable_video, enable_audio = _detect_enables(prompt_input, assets_cfg)
 
@@ -5156,6 +5259,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
                 return io.NodeOutput([], prompt_input or "", block_execution=f"❌ {_nl_err}",
                                      ui={"manager_error": [_nl_err]})
         has_shots = bool(re.search(r'\[SHOT_START\]', prompt_input or ""))
+        _story_raw = prompt_input            # 用户原始故事（编译层校验素材引用要用）
         gen_duration_lo = duration_lo
         gen_dir = None
         if not passthrough and enhance.get("story_decompose", True) and not has_shots and prompt_input:
@@ -5189,9 +5293,24 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
                                      ui={"manager_error": [_pt_err]})
             count = _pt_n
 
-        prompt_input = _normalize_dispatch_slots(prompt_input, slot_to_asset)
-        prompt_input = _normalize_scene_slots(prompt_input, slot_to_asset)
-        prompt_input = _prune_fantasy_assets(prompt_input, slot_to_asset)
+        # ── 主界面文本（passthrough）：提示词**原样使用，零处理零干预** ──
+        # 不调 LLM、不增强、不编译 @引用、不剔除素材、不改写任何字符。
+        # 需要 @引用 自动编号/排序/配额的用户请走「内置skill / 定义skill」生成链路。
+        if passthrough:
+            _at_refs = re.findall(r"@[\u4e00-\u9fa5]{2,}", prompt_input or "")
+            if _at_refs:
+                print(f"[JZL-短剧创作] ℹ️ 主界面文本模式：提示词原样使用，未做任何处理 "
+                      f"（{'、'.join(sorted(set(_at_refs))[:5])} 等 @引用不会被翻译成官方标签）")
+        else:
+            # @引用 → 官方标签（编号/排序/配额/slots 全部由编译层确定性生成）
+            # _story_raw = 用户原始故事：用来拦「素材库里有但故事没写到」的素材被硬塞进画面
+            try:
+                prompt_input = _compile_script_refs(prompt_input, slot_meta, tag="短剧创作",
+                                                    story=_story_raw)
+            except ValueError as _ce:
+                print(str(_ce))
+                return io.NodeOutput([], prompt_input or "", block_execution=f"❌ {_ce}",
+                                     ui={"manager_error": [str(_ce)]})
 
         if not passthrough and prompt_input:
             _save_last_script(story_name, prompt_input)
@@ -5205,11 +5324,11 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
             _pv = prompt_input or ""
             _save_preview_text(_pv)
             print(f"[JZL-短剧创作] 📄 仅提示词生成：提示词已生成（{len(_pv)} 字），本次不编码、不采样、不落盘。")
-            return io.NodeOutput([], _pv,
-                                 block_execution="📄 仅提示词生成：提示词已产出（见「预览提示词」），"
-                                                 "本次不采样；取消勾选「仅提示词生成」后重新运行即出片。",
-                                 ui={"jzl_creator_prompt": [_pv],
-                                     "jzl_text_only": ["1"]})
+            # ⚠️ 这里**不能**用 block_execution：它会强行中断整条工作流，
+            #    下游节点（预览任意 / 保存文本）就永远收不到「已处理剧本」的文本。
+            #    本模式只是跳过编码与采样，输出照常往下传。
+            return io.NodeOutput([], _pv, ui={"jzl_creator_prompt": [_pv],
+                                              "jzl_text_only": ["1"]})
 
         # ── 分段：按 [SHOT_START] 块切分（每段一个独立新提示词 → 剧情持续推进）──
         shots = re.findall(r'\[SHOT_START\](.*?)\[SHOT_END\]', prompt_input or "", re.DOTALL)
@@ -5225,6 +5344,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         saved_files = []
         _JZL_SEG_TRACEBACKS.clear()   # 本次运行的分段失败调用栈（诊断报告用）
         _JZL_SEG_ERR_SEEN.clear()     # 每轮重置去重表：否则本轮第 1 段失败会被上一轮抑制掉调用栈
+        _skip_notes = []   # 因「模型输入未连接」而跳过的段（可选项没连≠故障，不当 errors 报）
         _out_root = os.path.abspath(folder_paths.get_output_directory())
         _safe_story = _save_name or _safe_story_name(story_name)
         try:
@@ -5257,22 +5377,26 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
                     prompt_input.strip() if i == 0 and prompt_input else "[未找到H3提示词]")
 
             mention_names, h3 = _extract_mentions(h3)
-            ref_images, ref_videos, ref_audios, ref_names = _collect_refs_with_names(scene, vid, aud, mention_names)
+            ref_images, ref_videos, ref_audios, ref_names = _collect_refs_by_slots(
+                scene, vid, aud, slot_meta, slot_to_asset)
+            if not (ref_images or ref_videos or ref_audios) and mention_names:
+                # 剧本里没有 @引用、但正文带了富文本「图片N…」标记 → 回落旧的按名取素材
+                ref_images, ref_videos, ref_audios, ref_names = _collect_refs_with_names(
+                    scene, vid, aud, mention_names)
 
             mode = "纯文本生成音视频-T2VA"
             if ref_videos or ref_images or ref_audios:
                 mode = "多参考生成音视频-REF2VA"
-            can_generate = clip is not None and vae is not None and model is not None
-            if (ref_videos or ref_audios) and audio_vae is None:
-                can_generate = False
+            # 主干（model/CLIP/VAE）没接齐就只报主干；接齐了才提示缺失的 audio_vae
+            _missing = [n for n, v in (("model", model), ("CLIP", clip), ("VAE", vae)) if v is None]
+            if not _missing and ref_audios and audio_vae is None:
+                _missing.append("audio_vae（本段有音频参考，音频必须走「音频VAE」）")
+            can_generate = not _missing
             seed = _resolve_seed(seed_mode, base_seed, i)
             if first_seed is None:
                 first_seed = seed
             if not can_generate:
-                _need = "model/CLIP/VAE"
-                if (ref_videos or ref_audios) and audio_vae is None:
-                    _need = "model/CLIP/VAE/audio_vae（本段含视频或音频参考）"
-                errors.append(f"第{i + 1}段跳过：未连接 {_need}，仅完成剧本分段（未生成视频）")
+                _skip_notes.append(f"第{i + 1}段：未连接 {'、'.join(_missing)}")
                 continue
 
             # ⭐ 段 2+ 的 **时长** 字段 = 生成时长（设定 + 跑道）；缺字段时兜底也用生成时长。
@@ -5410,19 +5534,28 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
 
         if errors:
             for e in errors:
-                print(f"[JZL-短剧创作] {e}")
+                print(f"[JZL-短剧创作] ❌ {e}")
+        if _skip_notes:
+            print(f"[JZL-短剧创作] ℹ️ {len(_skip_notes)} 段因模型输入未连接而跳过（本次只产出剧本/提示词，未出片）：")
+            for _n in _skip_notes:
+                print(f"[JZL-短剧创作]    · {_n}")
+            print("[JZL-短剧创作]    需要出片时请连上「主模型 / CLIP / 视觉VAE」；"
+                  "本段有音频参考时再连「音频VAE」")
 
         _dur = (total_frames / float(VIDEO_FPS)) if total_frames else 0.0
         print(f"[JZL-短剧创作] 本次落盘：{out_video_dir}（视频 {len(saved_files)} 个）")
         print(f"[JZL-短剧创作] 本次成片合计 {total_frames} 帧 = {_dur:.2f} 秒 @24fps（{count} 段）")
         if not saved_files:
-            print("[JZL-短剧创作] ⚠️ 本段未落盘任何视频（未连接模型/CLIP/VAE 或全部分段失败）")
-            _report_save_failure(
-                "短剧创作", _out_root, out_video_dir, saved_files, errors,
-                [f"已连接：model={model is not None} CLIP={clip is not None} VAE={vae is not None} "
-                 f"audio_vae={audio_vae is not None}",
-                 f"计划段数={count} 实际分段块={len(shots)} 运行模式={run_mode}",
-                 f"保存模式={save_mode}"])
+            if _skip_notes:
+                print("[JZL-短剧创作] ℹ️ 本次没有生成视频（原因见上方跳过分段说明）")
+            else:
+                print("[JZL-短剧创作] ⚠️ 本段未落盘任何视频（全部分段失败）")
+                _report_save_failure(
+                    "短剧创作", _out_root, out_video_dir, saved_files, errors,
+                    [f"已连接：model={model is not None} CLIP={clip is not None} VAE={vae is not None} "
+                     f"audio_vae={audio_vae is not None}",
+                     f"计划段数={count} 实际分段块={len(shots)} 运行模式={run_mode}",
+                     f"保存模式={save_mode}"])
 
         # 🎬 批量视频输出（与「JZL - 🎭 MiniMax-H3视频编辑」同款）：
         #    每个落盘文件包成 VIDEO（指向文件、不占内存），拼接保存时就是合并后的那一整条
@@ -5442,4 +5575,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
         _pv_txt = "\n\n".join(_enc_prompts) if _enc_prompts else (prompt_input or "")
         _ui_out["jzl_creator_prompt"] = [_pv_txt]
         _save_preview_text(_pv_txt)   # 前端兜底：ui 没送到也能从 /jzl/creator_last_prompt 读到
-        return io.NodeOutput(videos, prompt_input, ui=_ui_out)
+        _emit_preview_ui(_pv_txt, stage="完成")   # 收尾再推一次：正常出片也保证「预览提示词」有内容
+        # 「已处理剧本」端口：任何模式都输出提示词文本（prompt_input 意外为空时用实际送编码的兜底）
+        _script_out = (prompt_input or "").strip() or _pv_txt
+        return io.NodeOutput(videos, _script_out, ui=_ui_out)

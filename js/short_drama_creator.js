@@ -280,11 +280,12 @@ const PANEL_BUTTONS = [
 ];
 
 const KIND_LABEL = { image: "图片", video: "视频", audio: "音频" };
+
 // 每种资产类型不同的分类选项
+// 参考元素只有「图片」「音频」两类（参考视频输入已彻底移除）
 const ASSET_TYPES_BY_KIND = {
     image: ["角色", "场景", "道具", "自定义"],
-    video: ["主体", "运镜", "特效", "其他"],
-    audio: ["角色音色", "背景配乐", "念白", "音效", "其他"],
+    audio: ["音色", "配乐"],
 };
 const ASSET_TYPES = ASSET_TYPES_BY_KIND.image;
 // 资产类型 → 调度槽位类型（与后端 _asset_type_for_slot 一致；「自定义」→「其他」官方识别）
@@ -292,7 +293,7 @@ function slotTypeOf(kind, type) {
     if (kind === "image") return { "角色": "角色", "场景": "场景", "道具": "道具", "自定义": "其他", "分镜": "分镜", "其他": "其他" }[type] || "其他";
     if (kind === "video") return "视频";
     // 音频子分类各自独立编号空间 → 各自独立前缀（与后端 _AUDIO_SLOT_PREFIX 一致）
-    return { "角色音色": "音色", "背景配乐": "配乐", "念白": "念白" }[type] || "音频";
+    return { "音色": "音色", "配乐": "配乐" }[type] || "配乐";
 }
 
 let modal = null;
@@ -779,9 +780,9 @@ function cacheAssets(node, settings) {
 // 槽位（类型+字母）分配：与后端 _build_asset_intro 完全一致
 // 手选字母（A-Z）优先；缺失/非法按类型自动从 A 起顺延；同类同字母冲突顺延下一字母
 // 条目在「素材描述 / 槽位表」里使用的名称（与后端 _asset_display_name 一致）。
-// 「音频 → 角色音色」的名称来自所绑定角色，没有独立名称字段。
+// 「音频 → 音色」的名称来自所绑定角色，没有独立名称字段。
 function assetDisplayName(kind, item) {
-    if (kind === "audio" && String(item?.type || "") === "角色音色") return audioVoiceLabel(item);
+    if (kind === "audio" && String(item?.type || "") === "音色") return audioVoiceLabel(item);
     return (item?.name || "").trim();
 }
 
@@ -808,7 +809,7 @@ function buildSlotMap(assets) {
             map[`${kind}:${i}`] = slot;
         });
     }
-    // ⭐ 角色音色已回归「音频 → 角色音色」子分类，随 audios 列表统一编号，不再需要单独的 voice: 槽位。
+    // ⭐ 音色已回归「音频 → 音色」子分类，随 audios 列表统一编号，不再需要单独的 voice: 槽位。
 
     return map;
 }
@@ -1302,8 +1303,10 @@ function migrateLegacyDefaults(s, node) {
         const k = path[path.length - 1];
         if (o[k] === oldVal) { o[k] = newVal; changed = true; }
     }
-    // ② 角色音色回归音频分类：把旧配置里挂在「图片 · 角色」上的 voice_path 迁成「音频 · 角色音色」条目
+    // ② 音色回归音频分类：把旧配置里挂在「图片 · 角色」上的 voice_path 迁成「音频 · 音色」条目
     if (migrateLegacyVoice(s)) changed = true;
+    if (migrateAudioTypeNames(s)) changed = true;
+    if (migrateDroppedVideos(s)) changed = true;
     // ③ skills.expand_source → expand_source_mode
     //    fillDefaults 已先把新键补成默认值，所以这里只要旧键还在，就以旧值为准（旧键=用户此前选过的值）
     const sk = s.skills;
@@ -1325,6 +1328,30 @@ function migrateLegacyDefaults(s, node) {
     return changed;
 }
 
+// 音频分类改名兼容：音色 → 音色、配乐 → 配乐（老工作流里存的是旧名）
+const AUDIO_TYPE_RENAME = {
+    "角色音色": "音色", "念白": "音色",
+    "背景配乐": "配乐", "音效": "配乐", "音乐": "配乐", "其他": "配乐",
+};
+function migrateAudioTypeNames(s) {
+    const a = s?.assets;
+    if (!a || !Array.isArray(a.audios)) return false;
+    let changed = false;
+    for (const it of a.audios) {
+        const nm = AUDIO_TYPE_RENAME[String(it?.type || "").trim()];
+        if (nm) { it.type = nm; changed = true; }
+    }
+    return changed;
+}
+
+// 参考视频输入已移除：老工作流里的 assets.videos 一律清空（否则会生成幽灵 @视频A / 视频音轨 <Audio N>）
+function migrateDroppedVideos(s) {
+    const a = s?.assets;
+    if (!a || !Array.isArray(a.videos) || a.videos.length === 0) return false;
+    a.videos = [];
+    return true;
+}
+
 function migrateLegacyVoice(s) {
     const a = s?.assets;
     if (!a || !Array.isArray(a.images)) return false;
@@ -1335,7 +1362,7 @@ function migrateLegacyVoice(s) {
         if (!vp) continue;
         const roleName = String(img?.name || "").trim();
         a.audios.push({
-            type: "角色音色",
+            type: "音色",
             letter: String(img.voice_letter || "").trim(),
             character: roleName,
             name: String(img.voice_name || "").trim() || (roleName ? `${roleName}音色` : ""),
@@ -1926,7 +1953,7 @@ function showVideoPreview(path) {
 }
 
 // ── 编号的唯一性范围 = **槽位类型**，不是「条目类型」 ──────────────
-// 槽位名（视频A / 音频A）由槽位类型决定：音频的「角色音色 / 背景配乐 / 念白」都映射到「音频」，
+// 槽位名由类型决定：图片按类型（角色A/场景A/道具A），音频按子类（音色A/配乐A），
 // 所以它们的编号必须整体互斥，否则会出现两个「音频A」（与后端 _build_asset_intro 的计数器不一致）。
 function fullAssetList(kind, assets) {
     const key = kind === "image" ? "images" : (kind === "video" ? "videos" : "audios");
@@ -1956,7 +1983,7 @@ function nextFreeSlotLetter(kind, assets, type) {
     return "";
 }
 
-// ⭐ 音频「角色音色」子分类：绑定角色名（图片里的角色），删除/改名时前端联动。
+// ⭐ 音频「音色」子分类：绑定角色名（图片里的角色），删除/改名时前端联动。
 function audioVoiceLabel(item) {
     const ch = String(item?.character || "").trim();
     if (ch) return `${ch}音色`;
@@ -1970,7 +1997,7 @@ function roleNameList(assets) {
         .filter(Boolean);
 }
 
-// 角色名变化（改名/删除）后，重算所有「音频 · 角色音色」的「指定角色名」下拉选项。
+// 角色名变化（改名/删除）后，重算所有「音频 · 音色」的「指定角色名」下拉选项。
 // 这些下拉在别的分区里，无法靠本分区的重新渲染刷新，故用 DOM 标记统一触发。
 function refreshRoleSels(root) {
     const r = (root && root.querySelectorAll) ? root : document;
@@ -2135,7 +2162,7 @@ function makeAssetCard(kind, index, item, list, onEdit, onDelete, isLast, refres
     renderLetters();
     renderSlot();
 
-    // 名称输入（「角色音色」的名称由绑定角色决定 → 不显示名称框，见下方 characterSel）
+    // 名称输入（「音色」的名称由绑定角色决定 → 不显示名称框，见下方 characterSel）
     const nameInp = el("input", "flex:1 1 120px;width:0;min-width:80px;background:var(--comfy-input-bg,var(--jz-bg));color:var(--fg-color,var(--jz-text));border:1px solid var(--border-color,var(--jz-border));border-radius:4px;padding:6px;font-size:12px;");
     nameInp.type = "text";
     nameInp.placeholder = isRole ? "角色名（如：孙悟空）" : (kind === "image" ? "名称（如：龟仙屋）" : "名称（如：孙悟空）");
@@ -2150,12 +2177,12 @@ function makeAssetCard(kind, index, item, list, onEdit, onDelete, isLast, refres
         }
         onEdit();
     });
-    // 角色改名/删除时，把「音频 → 角色音色」里绑定的旧角色名跟着改（删角色则回退「未指定」）
+    // 角色改名/删除时，把「音频 → 音色」里绑定的旧角色名跟着改（删角色则回退「未指定」）
     function syncVoiceCharacter(oldName, newName) {
         const from = String(oldName || "").trim();
         if (!from) return;
         (opts?.assets?.audios || []).forEach((a) => {
-            if (String(a?.type || "") !== "角色音色") return;
+            if (String(a?.type || "") !== "音色") return;
             if (String(a?.character || "").trim() === from) a.character = String(newName || "").trim();
         });
     }
@@ -2167,23 +2194,23 @@ function makeAssetCard(kind, index, item, list, onEdit, onDelete, isLast, refres
     descInp.value = item.description || "";
     descInp.addEventListener("change", () => { item.description = descInp.value.trim(); onEdit(); });
 
-    // ⭐ 音频「角色音色」子分类：指定角色名（未指定 + 图片里的角色名列表）。
+    // ⭐ 音频「音色」子分类：指定角色名（未指定 + 图片里的角色名列表）。
     //    角色被改名 → 选项文字联动（syncVoiceCharacter 已同步本条的 character）；
     //    角色被删除 → 本项自动回退「未指定」，避免留下悬空引用。
     let characterSel = null;
     let syncCharacterSel = null;
-    if (kind === "audio" && String(item.type || "") === "角色音色") {
+    if (kind === "audio" && String(item.type || "") === "音色") {
         characterSel = el("select", "flex:0 1 132px;min-width:92px;background:var(--comfy-input-bg,var(--jz-bg));color:var(--fg-color,var(--jz-text));border:1px solid var(--border-color,var(--jz-border));border-radius:4px;padding:5px 2px;font-size:12px;");
         characterSel.title = "指定该音色属于哪个角色（选项来自「图片 · 角色」里的角色名；角色改名会联动）";
         syncCharacterSel = () => {
             const names = roleNameList(opts?.assets);
             let cur = String(item.character || "").trim();
             if (cur && !names.includes(cur)) { item.character = ""; cur = ""; }   // 角色已被删除/改名 → 回退未指定
-            // 角色互斥：已被**其他**「角色音色」占用的角色不可再选（可见但置灰，与编号下拉一致）
+            // 角色互斥：已被**其他**「音色」占用的角色不可再选（可见但置灰，与编号下拉一致）
             const taken = new Set();
             (opts?.assets?.audios || []).forEach((a) => {
                 if (a === item) return;
-                if (String(a?.type || "") !== "角色音色") return;
+                if (String(a?.type || "") !== "音色") return;
                 if (a?.enabled === false) return;
                 const ch = String(a?.character || "").trim();
                 if (ch) taken.add(ch);
@@ -2222,7 +2249,7 @@ function makeAssetCard(kind, index, item, list, onEdit, onDelete, isLast, refres
         const p = await chooseFile(kind);
         if (p) {
             item.path = p;
-            // 名称留空时自动以文件名命名（去扩展名）；「角色音色」的名称来自角色，不自动填名
+            // 名称留空时自动以文件名命名（去扩展名）；「音色」的名称来自角色，不自动填名
             const autoName = !(characterSel);
             if (autoName && !(item.name || "").trim()) {
                 const autoNm = assetNameFromFilename(String(p || "").split(/[\\/]/).pop());
@@ -2249,7 +2276,7 @@ function makeAssetCard(kind, index, item, list, onEdit, onDelete, isLast, refres
         line2.append(descInp);
         right.append(line1, line2);
     } else {
-        // 视频 / 音频：预览已前置；音频「角色音色」用「指定角色名」代替名称框
+        // 视频 / 音频：预览已前置；音频「音色」用「指定角色名」代替名称框
         line1.append(chk);
         if (showType) line1.append(typeSel);
         line1.append(letterSel, slotTag);
@@ -2434,12 +2461,12 @@ function renderAssetSection(c, kind, list, title, subType, opts) {
             const card = makeAssetCard(kind, i, item, vs, fireEdit, () => {
                 const at = list.indexOf(item);
                 if (at >= 0) list.splice(at, 1);
-                // 删除「图片 · 角色」时，音频「角色音色」里指向该角色的绑定回退为「未指定」
+                // 删除「图片 · 角色」时，音频「音色」里指向该角色的绑定回退为「未指定」
                 if (kind === "image" && String(item?.type || "") === "角色") {
                     const gone = String(item?.name || "").trim();
                     if (gone) {
                         (opts?.assets?.audios || []).forEach((a) => {
-                            if (String(a?.type || "") === "角色音色" && String(a?.character || "").trim() === gone) a.character = "";
+                            if (String(a?.type || "") === "音色" && String(a?.character || "").trim() === gone) a.character = "";
                         });
                     }
                     refreshRoleSels(box.closest("section.jzl-modal") || document);
@@ -3015,12 +3042,12 @@ const REF_SLOT_ORDER = { "角色": 0, "场景": 1, "道具": 2, "分镜": 3, "�
 
 // 按勾选素材生成只读的三路描述文本（供 LLM 拆解/增强使用，与后端 _build_asset_intro 完全一致）
 function buildRefIntro(assets) {
-    const out = { image: [], video: [], audio: [] };
+    const out = { image: [], audio: [] };
     const slotMap = buildSlotMap(assets || {});
     const collect = (kind, key, pool) => {
         ((assets?.[key]) || []).forEach((item, i) => {
             if (item?.enabled === false) return;
-            // 名称与槽位表共用 assetDisplayName（「角色音色」的名称来自绑定角色）
+            // 名称与槽位表共用 assetDisplayName（「音色」的名称来自绑定角色）
             const name = assetDisplayName(kind, item);
             if (!name) return;
             const st = slotTypeOf(kind, item?.type || "");
@@ -3030,10 +3057,9 @@ function buildRefIntro(assets) {
         });
     };
     collect("image", "images", out.image);
-    collect("video", "videos", out.video);
     collect("audio", "audios", out.audio);
     const fmt = (arr) => arr.slice().sort((a, b) => a.order - b.order || a.L.localeCompare(b.L)).map((x) => x.text).join("\n");
-    return { image: fmt(out.image), video: fmt(out.video), audio: fmt(out.audio) };
+    return { image: fmt(out.image), audio: fmt(out.audio) };
 }
 
 function renderAssetsTools(c, s, build, node) {
@@ -3122,32 +3148,21 @@ function renderAssetsTools(c, s, build, node) {
 function renderAssetsPanel(c, s, mode) {
     const assets = s.assets;
     // 素材引用提示（生成路径固定 ref2va 多参考，无 fl2va 首尾帧/首帧路径）
-    c.append(el("div", "background:var(--jz-tint-info);border:1px solid #5b9bd5;border-radius:6px;padding:8px 12px;margin-bottom:8px;font-size:12px;color:var(--jz-info);", `素材引用上限：图片 ≤9 / 视频 ≤3 / 音频 ≤3（生成路径固定为「多参考生成音视频 REF2VA」：图片=身份参考、音频=音色/配乐/念白参考，音频严格使用上传的文件。没有首尾帧/首帧（fl2va）路径；视频未被引用时，视频与视频音轨端口自动关闭）`));
+    c.append(el("div", "background:var(--jz-tint-info);border:1px solid #5b9bd5;border-radius:6px;padding:8px 12px;margin-bottom:8px;font-size:12px;color:var(--jz-info);", `素材引用上限：图片 ≤9 / 视频 ≤3 / 音频 ≤3（生成路径固定为「多参考生成音视频 REF2VA」：图片=身份参考、音频=音色/配乐参考，音频严格使用上传的文件。没有首尾帧/首帧（fl2va）路径；视频未被引用时，视频与视频音轨端口自动关闭）`));
     c.append(el("div", "background:var(--jz-panel-2);border:1px dashed #5b9bd5;border-radius:6px;padding:6px 12px;margin-bottom:8px;font-size:12px;color:var(--jz-info);", `🖱 可直接把图片/视频/音频文件拖拽到本面板上传，自动按文件名命名素材（也可点卡片「上传素材」）。`));
 
     // 🖼️ 图片大分类 → 「角色」「场景」「道具」三个小分类（各自独立卡片列表与编号；编号逻辑沿用原 A-Z 同类型唯一）。
     // 「角色」卡片额外带「音色」组（编号与音频区共用 A-Z）；三类都不显示类型下拉（类型由分区决定）。
-    // opts.assets = 完整素材配置：音频卡与角色音色卡需要跨列表计算共享编号占用。
+    // opts.assets = 完整素材配置：音频卡与音色卡需要跨列表计算共享编号占用。
     renderAssetSection(c, "image", assets.images, "🖼️ 图片 · 角色", "角色", { showType: false, assets });
     renderAssetSection(c, "image", assets.images, "🖼️ 图片 · 场景", "场景", { showType: false, assets });
     renderAssetSection(c, "image", assets.images, "🖼️ 图片 · 道具", "道具", { showType: false, assets });
     // 旧数据的「自定义」等非三类图片：仅在有内容时显示，并保留类型下拉以便改回三类
     const _imgOthers = (assets.images || []).filter((it) => !["角色", "场景", "道具"].includes(String(it?.type || "")));
     if (_imgOthers.length) renderAssetSection(c, "image", assets.images, "🖼️ 图片 · 其他（自定义）", "自定义", { showType: true, assets });
-    renderAssetSection(c, "video", assets.videos, "🎬 视频", null, { assets });
-    // 🎧 音频大分类 → 「角色音色」「背景配乐」「念白」三个小分类。
-    // 三者**各自独立编号**（音色A / 配乐A / 念白A），因此各有独立前缀，不会撞出重复槽位名。
-    renderAssetSection(c, "audio", assets.audios, "🎧 音频 · 角色音色", "角色音色", { showType: false, assets });
-    renderAssetSection(c, "audio", assets.audios, "🎧 音频 · 背景配乐", "背景配乐", { showType: false, assets });
-    renderAssetSection(c, "audio", assets.audios, "🎧 音频 · 念白", "念白", { showType: false, assets });
-    // 旧数据的「音效 / 其他」等非三小类音频：仅在有内容时显示，并保留类型下拉以便改回三类
-    const _audOthers = (assets.audios || []).filter((it) => !["角色音色", "背景配乐", "念白"].includes(String(it?.type || "")));
-    if (_audOthers.length) {
-        renderAssetSection(c, "audio", assets.audios, "🎧 音频 · 其他（自定义）", null, {
-            showType: true, assets,
-            inViewFn: (it) => !["角色音色", "背景配乐", "念白"].includes(String(it?.type || "")),
-        });
-    }
+    // 🎧 音频大分类 → 「音色」「配乐」两个小分类（各自独立编号：音色A / 配乐A，前缀不重复）。
+    renderAssetSection(c, "audio", assets.audios, "🎧 音频 · 音色", "音色", { showType: false, assets });
+    renderAssetSection(c, "audio", assets.audios, "🎧 音频 · 配乐", "配乐", { showType: false, assets });
 
     // 底部：只读的「传给 LLM 的素材描述」（按勾选素材自动生成，顺序：角色→场景→道具→自定义，字母 A/B/C）
     c.append(makeSectionTitle("📄 传给 LLM 的素材描述（只读，按勾选自动生成）"));
@@ -3162,11 +3177,10 @@ function renderAssetsPanel(c, s, mode) {
         return { row, set };
     };
     const ri = mkRef("图片描述", () => buildRefIntro(s.assets).image);
-    const rv = mkRef("视频描述", () => buildRefIntro(s.assets).video);
     const ra = mkRef("音频描述", () => buildRefIntro(s.assets).audio);
-    c.append(ri.row, rv.row, ra.row);
+    c.append(ri.row, ra.row);
     // 素材变化（change 冒泡到 c）时刷新只读描述；委托模式避免重建时重复/失效监听
-    c.__jzlRefIntroRefresh = () => { ri.set(); rv.set(); ra.set(); };
+    c.__jzlRefIntroRefresh = () => { ri.set(); ra.set(); };
     if (!c.__jzlRefIntroBound) {
         c.__jzlRefIntroBound = true;
         c.addEventListener("change", () => { try { c.__jzlRefIntroRefresh?.(); } catch (_) {} });
@@ -3637,7 +3651,7 @@ function renderPromptPresetPanel(c, s, node, d) {
                 return "";
             }
             for (const it of items) {
-                const op = el("option", "", it.description ? `${it.name} — ${it.description}` : it.name);
+                const op = el("option", "", it.name);
                 op.value = String(it.id);
                 op.title = it.path || "";
                 sel.append(op);
@@ -3884,16 +3898,19 @@ function renderPromptPresetPanel(c, s, node, d) {
         pvState.style.color = "var(--jz-ok, #57d977)";
     };
     // 兜底拉取：正常出片时 execute 回传的 ui 未必送得到（节点输出含视频），后端每次运行都会落一份盘
-    const pullLastPreview = () => {
+    // force=true：队列结束后强制以盘为准（盘是「最近一次运行」的权威副本）。
+    // 非强制：内存里的内容更长（例如运行中逐段推送的完整提示词）就不覆盖，否则用盘校准。
+    const pullLastPreview = (force) => {
         api.fetchApi("/jzl/creator_last_prompt").then((r) => r.json()).then((j) => {
             const t = j && j.ok ? String(j.text || "") : "";
-            if (!t || node.__jzlLastPrompt) return;   // 已有「本次运行」的内容就不覆盖
-            node.__jzlLastPromptSrc = "上次生成";
+            if (!t) return;
+            const cur = String(node.__jzlLastPrompt || "");
+            if (!force && cur && cur.length >= t.length) return;
             applyPreview(t, "上次生成");
         }).catch(() => {});
     };
     if (node.__jzlLastPrompt) applyPreview(node.__jzlLastPrompt, node.__jzlLastPromptSrc);
-    else pullLastPreview();
+    pullLastPreview();       // 面板打开时无条件校准一次：内存里可能是上次的残留
     node.__jzlApplyPrompt = applyPreview;
     node.__jzlPullPreview = pullLastPreview;
 
@@ -4610,11 +4627,11 @@ const USAGE_FALLBACK_HTML = `
 <h4 style="margin:10px 0 4px;color:var(--fg-color,var(--jz-text-strong));">三、素材与参考调度</h4>
 <ul style="padding-left:20px;margin:4px 0;">
 <li>上限：图片 ≤9 / 视频 ≤3 / 音频 ≤3，总参考 ≤12（官方上限）</li>
-<li>素材分区：图片 → 角色 / 场景 / 道具；音频 → 角色音色 / 背景配乐 / 念白</li>
-<li>音频三小类<b>各自独立编号</b>（音色A / 配乐A / 念白A）；图片三类、视频各自独立</li>
-<li><b>角色音色</b>：把音频指定给某个角色（描述为 音色A = {角色名}音色）；<b>一个角色只能被一个音色占用</b>；角色改名联动，角色删除回退「未指定」</li>
+<li>素材分区：图片 → 角色 / 场景 / 道具；音频 → 音色 / 配乐</li>
+<li>音频两类<b>各自独立编号</b>（音色A / 配乐A）；图片三类、视频各自独立</li>
+<li><b>音色</b>：把音频指定给某个角色（描述为 音色A = {角色名}音色）；<b>一个角色只能被一个音色占用</b>；角色改名联动，角色删除回退「未指定」</li>
 <li>用 @素材名 引用，或由调度指令（类型:槽位名）自动匹配</li>
-<li>生成路径固定为<b>多参考（REF2VA）</b>：图片 = 身份参考、音频 = 音色/配乐/念白参考（严格使用你上传的音频文件）；<b>不存在首尾帧 / 首帧（fl2va）路径</b>。视频未被引用时，视频与视频音轨端口自动关闭（避免音频误入音轨通道）</li>
+<li>生成路径固定为<b>多参考（REF2VA）</b>：图片 = 身份参考、音频 = 音色/配乐参考（严格使用你上传的音频文件）；<b>不存在首尾帧 / 首帧（fl2va）路径</b>。视频未被引用时，视频与视频音轨端口自动关闭（避免音频误入音轨通道）</li>
 </ul>
 <h4 style="margin:10px 0 4px;color:var(--fg-color,var(--jz-text-strong));">四、界面按钮</h4>
 <p style="margin:4px 0;">🎛️ 运行参数设置 ｜ 🎨 视频参数设置 ｜ 📁 参考素材管理 ｜ 🤖 大语言模型配置 ｜ 🎛️ 采样解码设置 ｜ 🎬 生成视频管理 ｜ ➕ 常用提示词元素 ｜ 🎯 镜头参数预设 ｜ 🎯 参考元素切换 ｜ 📝 节点使用说明</p>
@@ -6281,9 +6298,16 @@ app.registerExtension({
                 api.addEventListener("executing", (ev) => {
                     const n = ev?.detail;
                     if (n === null || n === undefined) {
-                        setTimeout(() => { try { self.__jzlPullPreview?.(); } catch (_) {} }, 400);
+                        setTimeout(() => { try { self.__jzlPullPreview?.(true); } catch (_) {} }, 400);
                     }
                 });
+            } catch (_) {}
+            // 兜底④：新版前端的 execution_success / 节点 executed 之后，强制以盘为准再校准一次
+            //（节点输出含视频时 execute 回传的 ui 在不同 ComfyUI 版本里行为不一致）
+            try {
+                const _forcePull = () => setTimeout(() => { try { self.__jzlPullPreview?.(true); } catch (_) {} }, 300);
+                api.addEventListener("execution_success", _forcePull);
+                api.addEventListener("executed", _forcePull);
             } catch (_) {}
 
             // 节点最小宽度 600：min_width 在新版前端可能不生效（只在拖动时 clamp，初始化/加载不撑宽），

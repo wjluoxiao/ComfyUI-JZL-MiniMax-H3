@@ -73,8 +73,9 @@ class BatchVideoAndCustomSigmasTest(unittest.TestCase):
         self.assertIn('io.Video.Output("videos", display_name="批量视频", is_output_list=True', py)
         self.assertLess(py.index('io.Video.Output("videos"'),
                         py.index('io.String.Output("script"'))
-        # 返回值顺序与 schema 一致：videos 在前
-        self.assertIn("return io.NodeOutput(videos, prompt_input, ui=_ui_out)", py)
+        # 返回值顺序与 schema 一致：videos 在前；「已处理剧本」任何模式都输出提示词文本
+        self.assertIn("return io.NodeOutput(videos, _script_out, ui=_ui_out)", py)
+        self.assertIn('_script_out = (prompt_input or "").strip() or _pv_txt', py)
         self.assertIn("from comfy_api.input_impl import VideoFromFile", py)
 
     def test_first_pass_custom_sigmas(self):
@@ -94,7 +95,10 @@ class BatchVideoAndCustomSigmasTest(unittest.TestCase):
 class CreatorSkillDirTest(unittest.TestCase):
     """短剧创作使用独立的 skill 目录与独立 loader/风格表，不与其它节点混用。"""
 
-    CREATOR_SKILLS = ("mode", "expand", "style")
+    CREATOR_SKILLS = ("mode", "style")
+    # 可选目录：删掉后由内置 Python 规则兜底，不报错（expand → story_expand_rules_creator；
+    # style/en → resolve_style 回退中文原文）
+    OPTIONAL_SKILL_DIRS = ("expand", os.path.join("style", "en"))
 
     def test_skill_dirs_exist_and_are_separate(self):
         creator = os.path.join(_ROOT, "skills", "jzl_creator")
@@ -103,7 +107,111 @@ class CreatorSkillDirTest(unittest.TestCase):
                             os.path.normcase(os.path.abspath(shared)))
         for kind in self.CREATOR_SKILLS:
             self.assertTrue(os.path.isdir(os.path.join(creator, kind)), kind)
-        self.assertTrue(os.path.isdir(os.path.join(creator, "style", "en")))
+
+    def test_optional_skill_dirs_degrade_gracefully(self):
+        """expand / style/en 允许被删除：expand 下拉为空、英文风格回退中文，均不抛异常。"""
+        sys.path.insert(0, _ROOT)
+        from sheding import skills_loader_creator as SL
+        from sheding.story_styles_creator import resolve_style, STORY_STYLES, STORY_STYLES_EN
+
+        creator = os.path.join(_ROOT, "skills", "jzl_creator")
+        if not os.path.isdir(os.path.join(creator, "expand")):
+            self.assertEqual(SL.list_skills("expand", include_user=False), [])
+        if not os.path.isdir(os.path.join(creator, "style", "en")):
+            self.assertEqual(STORY_STYLES_EN, {})
+            # 英文请求回退中文原文，不能变成空
+            self.assertEqual(resolve_style("热血战斗", "en"), STORY_STYLES["热血战斗"])
+
+        # 无论 style/en 在不在，中文风格必须可用
+        self.assertTrue(resolve_style("热血战斗"))
+        self.assertIn("热血战斗", STORY_STYLES)
+
+    def test_legacy_mode_skill_name_still_resolves(self):
+        """改名前存进工作流的旧 skill 名（10-标准拆解）必须仍能命中现在的文件。"""
+        sys.path.insert(0, _ROOT)
+        from sheding import skills_loader_creator as SL
+
+        fp = SL.skill_path("mode", "builtin:10-标准拆解")
+        self.assertTrue(fp, "旧名 builtin:10-标准拆解 应能解析到 01-提示词生成-不带风格")
+        self.assertIn("01-提示词生成-不带风格", fp)
+        text = SL.read_skill("mode", "builtin:10-标准拆解")
+        self.assertIn("JZL:TASK", text)
+
+        # 去掉编号的短名也能命中同一个文件
+        self.assertEqual(SL.skill_path("mode", "builtin:提示词生成-热血战斗"),
+                         SL.skill_path("mode", "builtin:02-提示词生成-热血战斗"))
+        self.assertIsNone(SL.skill_path("mode", "builtin:不存在的skill名"))
+
+    def test_user_skill_roundtrip(self):
+        """自定义 skill：导入 → 列表 → 读全文 → 说明取自「适合」行 → 删除，全链路可用。"""
+        import shutil
+        import tempfile
+        sys.path.insert(0, _ROOT)
+        from sheding import skills_loader_creator as SL
+
+        old_root = SL.user_skills_root
+        tmp = tempfile.mkdtemp(prefix="jzl_skill_test_")
+        SL.user_skills_root = lambda: tmp
+        try:
+            body = ("# 我的规则\n\n> 适合 我自己的题材\n\n"
+                    "<!-- JZL:TASK -->\n自定义任务\n\n<!-- JZL:RULES -->\n自定义规则\n")
+            sid, err = SL.import_skill("mode", "我的规则.md", body)
+            self.assertIsNone(err, err)
+            self.assertTrue(sid.startswith("user:"))
+
+            items = SL.list_skills("mode", include_builtin=False)
+            self.assertEqual([i["id"] for i in items], [sid])
+            self.assertEqual(items[0]["description"], "适合 我自己的题材")
+
+            text = SL.read_skill("mode", sid)
+            self.assertIn("自定义任务", text)
+            task, rules = SL.parse_mode_skill(text)
+            self.assertEqual(task, "自定义任务")
+            self.assertEqual(rules, "自定义规则")
+
+            self.assertIsNone(SL.delete_skill("mode", sid))
+            self.assertEqual(SL.list_skills("mode", include_builtin=False), [])
+        finally:
+            SL.user_skills_root = old_root
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_retired_style_is_not_injected(self):
+        """已退役的「禁用风格」（职责交给 skill 01-提示词生成-不带风格）不得再被注入。"""
+        sys.path.insert(0, _ROOT)
+        from sheding.story_styles_creator import (resolve_style, STORY_STYLES,
+                                                  style_labels, RETIRED_STYLE_NAMES)
+
+        self.assertIn("禁用风格", RETIRED_STYLE_NAMES)
+        self.assertNotIn("禁用风格", STORY_STYLES)
+        self.assertNotIn("禁用风格", style_labels())
+        self.assertEqual(resolve_style("禁用风格"), "")
+        # 空选择 = 不注入风格层（不能回退成「第一个风格」）
+        self.assertEqual(resolve_style(""), "")
+        self.assertEqual(resolve_style(None), "")
+        # 目录里不存在的风格名：返回空串，绝不把名字当规则文本注入
+        self.assertEqual(resolve_style("这个风格文件已经被删了"), "")
+
+    def test_passthrough_never_processes_prompt(self):
+        """主界面文本模式：提示词必须原样使用，编译层只能在非 passthrough 分支调用。"""
+        py = _read(PY_FILE)
+        i = py.index("if passthrough:\n            _at_refs")
+        j = py.index("_compile_script_refs(prompt_input", i)
+        seg = py[i:j]
+        self.assertIn("else:", seg, "编译调用必须放在 else 分支（passthrough 零处理）")
+        self.assertNotIn("_save_last_script", seg)   # 主界面文本也不写回剧本缓存
+
+    def test_style_labels_are_file_driven(self):
+        """风格下拉备注只来自 md 的「> 适合 …」行，代码里没有写死清单。"""
+        sys.path.insert(0, _ROOT)
+        from sheding.story_styles_creator import STORY_STYLES, style_label, style_labels
+
+        self.assertTrue(STORY_STYLES, "至少要能扫到风格 md")
+        for name in STORY_STYLES:
+            label = style_label(name)
+            self.assertTrue(label.startswith(name), (name, label))
+            # 有「> 适合」行就必须带上括号备注
+            self.assertIn("（适合 ", label, (name, label))
+        self.assertEqual(set(style_labels()), set(STORY_STYLES))
 
     def test_creator_python_uses_creator_loader(self):
         py = _read(PY_FILE)
@@ -462,7 +570,7 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         py = _read(PY_FILE)
         i = py.index("def _clip_script_processor(")
         seg = py[i:py.index("\ndef ", i + 10)]
-        self.assertIn("from .presets.script import build_shot_prompt", seg)
+        self.assertIn("from .presets.script_creator import build_shot_prompt", seg)
         self.assertIn("system_prompt = build_shot_prompt(", seg)
         for needle in ("ref_image_intro=", "enable_scene=", "skill_task=task", "skill_rules=rules",
                        "seam_runway=", "segment_count_label=", "preference=_build_preference("):
@@ -821,6 +929,26 @@ def _load_mods():
 _NEW, _OLD = _load_mods()
 
 
+def _fld(obj, key):
+    """schema 字段兼容读取：老版 ComfyUI 返回 dict，新版返回 io.Schema 对象。"""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _names(items):
+    """输入/输出端口名：dict 用 name，io.Input/io.Output 用 id。"""
+    out = []
+    for it in (items or []):
+        if isinstance(it, dict):
+            out.append(it.get("name") or it.get("id"))
+        else:
+            out.append(getattr(it, "id", None) or getattr(it, "name", None))
+    return out
+
+
 @unittest.skipIf(_NEW is None or _OLD is None, "需要 ComfyUI 环境才能加载节点模块")
 class SchemaAndPoolTest(unittest.TestCase):
     """schema 与原节点等价；资产池/配置文件与原节点隔离。"""
@@ -828,17 +956,21 @@ class SchemaAndPoolTest(unittest.TestCase):
     def test_schema_matches_original(self):
         new_schema = _NEW.JZL_MiniMaxAssetManagerShortDramaCreator.define_schema()
         old_schema = _OLD.JZL_MiniMaxAssetManagerShortDrama.define_schema()
-        self.assertEqual(new_schema["node_id"], NODE_ID)
-        self.assertEqual(new_schema["display_name"], DISPLAY_NAME)
-        self.assertEqual(old_schema["node_id"], ORIGINAL_NODE_ID)
-        self.assertEqual([i["name"] for i in new_schema["inputs"]],
-                         [i["name"] for i in old_schema["inputs"]])
+        # 新版 ComfyUI 的 define_schema 返回 io.Schema 对象（老版本返回 dict）→ 两种都兼容
+        self.assertEqual(_fld(new_schema, "node_id"), NODE_ID)
+        self.assertEqual(_fld(new_schema, "display_name"), DISPLAY_NAME)
+        self.assertEqual(_fld(old_schema, "node_id"), ORIGINAL_NODE_ID)
+        # 端口基线一致；短剧创作额外支持「入队重拍」（retake_target），导演台没有
+        new_inputs = _names(_fld(new_schema, "inputs"))
+        old_inputs = _names(_fld(old_schema, "inputs"))
+        self.assertEqual([n for n in new_inputs if n not in old_inputs], ["retake_target"])
+        self.assertEqual([n for n in old_inputs if n not in new_inputs], [])
         # 输出有意不同：短剧创作多一个「批量视频」（放在「已处理剧本」上面）
-        self.assertEqual([o["name"] for o in new_schema["outputs"]], ["videos", "script"])
-        self.assertEqual([o["name"] for o in old_schema["outputs"]], ["script"])
-        self.assertTrue(new_schema["outputs"][0].get("is_output_list"))
-        self.assertEqual(bool(new_schema.get("is_output_node")),
-                         bool(old_schema.get("is_output_node")))
+        self.assertEqual(_names(_fld(new_schema, "outputs")), ["videos", "script"])
+        self.assertEqual(_names(_fld(old_schema, "outputs")), ["script"])
+        self.assertTrue(_fld(_fld(new_schema, "outputs")[0], "is_output_list"))
+        self.assertEqual(bool(_fld(new_schema, "is_output_node")),
+                         bool(_fld(old_schema, "is_output_node")))
 
     def test_asset_pool_is_isolated(self):
         self.assertIsNot(_NEW.JZL_ASSET_POOL, _OLD.JZL_ASSET_POOL)
@@ -849,6 +981,75 @@ class SchemaAndPoolTest(unittest.TestCase):
 
     def test_manager_config_file_is_separate(self):
         self.assertNotEqual(_NEW._manager_settings_file(), _OLD._manager_settings_file())
+
+
+# ── 「设定 / skill 独立」的防回退锁 ───────────────────────────────
+# 短剧创作的提示词设定必须用自己的 *_creator 版本；共享版是导演台的文件，改它就会修 A 坏 B。
+SHARED_SETTING_MODULES = (
+    "presets.script", "presets.prompt_texts_en",
+    "sheding.h3_shot_rules", "sheding.skills_loader", "sheding.story_styles",
+    "sheding.story_expand_rules", "sheding.prompt_enhancer_rules",
+    "sheding.mode_instructions", "sheding.decompose_rules",
+)
+
+
+class SettingsIsolationTest(unittest.TestCase):
+    """短剧创作只用自己的设定文件，且 ScriptProcessor 必须真的调用注入的 builder。"""
+
+    def test_no_import_of_shared_setting_modules(self):
+        for node in ast.walk(ast.parse(_read(PY_FILE))):
+            mods = []
+            if isinstance(node, ast.ImportFrom):
+                mods = [node.module or ""]
+            elif isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            for m in mods:
+                self.assertNotIn(m, SHARED_SETTING_MODULES,
+                                 f"{os.path.basename(PY_FILE)}:{getattr(node, 'lineno', '?')} "
+                                 f"不得 import 共享设定 {m}（应用对应的 *_creator 版本）")
+
+    def test_uses_own_setting_files(self):
+        src = _read(PY_FILE)
+        self.assertIn("from .presets.script_creator import build_shot_prompt", src)
+        self.assertIn("from .sheding.skills_loader_creator import", src)
+        self.assertIn("from .sheding.story_styles_creator import", src)
+        self.assertIn("from .sheding.story_expand_rules_creator import", src)
+
+    def test_enhancer_gets_own_rules_module(self):
+        """润色节点本身可复用（节点逻辑），但它的「润色设定」必须由短剧创作注入自己的模块。"""
+        src = _read(PY_FILE)
+        self.assertIn("prompt_enhancer_rules_creator as _enh_rules", src)
+        self.assertIn("rules_mod=_enh_rules", src)
+        enh = _read(os.path.join(_ROOT, "nodes_prompt_enhancer.py"))
+        self.assertIn("rules_mod=None", enh)
+        self.assertNotIn("system_prompt = build_enhancer_prompt(", enh)
+
+    def test_script_processor_calls_injected_builder(self):
+        """历史 bug：import 改成了别名 prompt_builder，调用处还写 build_shot_prompt → NameError。"""
+        src = _read(os.path.join(_ROOT, "nodes_llama.py"))
+        self.assertIn("prompt_builder=None", src)
+        self.assertIn("build_shot_prompt as prompt_builder", src)
+        self.assertIn("system_prompt = prompt_builder(", src)
+        self.assertNotIn("system_prompt = build_shot_prompt(", src)
+
+
+class TextOnlyOutputTest(unittest.TestCase):
+    """「仅提示词生成」必须正常向下游输出文本（不能用 block_execution，否则下游收不到）。"""
+
+    def test_text_only_does_not_block_execution(self):
+        py = _read(PY_FILE)
+        i = py.index('if bool(manager.get("text_only")):')
+        seg = py[i:i + 900]
+        code = "\n".join(ln for ln in seg.splitlines() if not ln.lstrip().startswith("#"))
+        self.assertNotIn("block_execution", code,
+                         "仅提示词生成不能用 block_execution —— 会中断整条工作流，下游拿不到「已处理剧本」")
+        self.assertIn("return io.NodeOutput([], _pv", code)
+
+    def test_text_only_ships_prompt_text(self):
+        py = _read(PY_FILE)
+        i = py.index('if bool(manager.get("text_only")):')
+        seg = py[i:i + 700]
+        self.assertIn('"jzl_creator_prompt": [_pv]', seg)
 
 
 if __name__ == "__main__":
