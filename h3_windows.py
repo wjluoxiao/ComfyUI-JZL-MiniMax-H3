@@ -21,6 +21,8 @@ import math
 
 import torch
 
+from . import jzl_logs as _log
+
 GROUP_FRAMES = 17
 GROUP_TOKENS = 5
 AUDIO_PER_FRAME = 40.0 / 24.0
@@ -190,6 +192,35 @@ def plan_decode_chunks(total_frames, chunk_frames=1200, pad_groups=2):
     return out
 
 
+class _LineBar:
+    """非终端环境下的「假进度条」：每算完一个窗口打一行（含耗时），不做任何 `\r` 刷新。"""
+
+    def __init__(self, owner):
+        self._o = owner
+
+    def update(self, n=1):
+        pass
+
+    def set_postfix_str(self, text, refresh=True):
+        pass
+
+    def write(self, text):
+        _log.key(text)
+
+    def close(self):
+        pass
+
+    def tick_line(self, window_index):
+        """一个窗口算完：打一行紧凑日志（步 x/y ｜ 段 i/n ｜ 累计耗时）。"""
+        o = self._o
+        used = 0.0
+        if o._step_t0 is not None:
+            import time as _t
+            used = _t.time() - o._step_t0
+        _log.key(f"[JZL-{o.tag}]   步 {o.step + 1}/{o.steps}｜段 {window_index}/{o.n_win}"
+                 f"｜累计 {o._fmt(sum(o.step_times) + used)}")
+
+
 class _WindowProgress:
     """把采样循环的 tqdm 换成「按窗口计数」：进度条 1 格 = 1 次模型前向。
 
@@ -198,15 +229,25 @@ class _WindowProgress:
     """
 
     def __init__(self, steps, n_win, tag="人物替换", disable=False):
-        from tqdm.auto import tqdm
         self.tag = tag
         self.steps = max(1, int(steps))
         self.n_win = max(1, int(n_win))
         self.done = 0
         self.step = 0
         self.step_times = []
-        self.bar = tqdm(total=self.steps * self.n_win, smoothing=1.0, disable=bool(disable),
-                        bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]")
+        self._step_t0 = None
+        # 只有「真终端 + 未关闭进度条 + 非安静模式」才用 tqdm 的 \r 进度条。
+        # 云机 / docker / 日志转发下 stdout 不是 tty：\r 刷新会被日志系统当成同一行的
+        # 无限追加（几十万字符的超长行）→ 面板卡死；字节数还可能撑满管道缓冲 → 写端阻塞。
+        # 那种环境下改成「每算完一个窗口打一行」，量少、可读、不阻塞。
+        self._use_bar = (not bool(disable)) and _log.is_tty() and not _log.quiet()
+        if self._use_bar:
+            from tqdm.auto import tqdm
+            self.bar = tqdm(total=self.steps * self.n_win, smoothing=1.0, mininterval=2.0,
+                            bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} "
+                                        "[{elapsed}<{remaining}, {rate_fmt}]")
+        else:
+            self.bar = _LineBar(self)
 
     def __iter__(self):
         import time as _t
@@ -214,6 +255,7 @@ class _WindowProgress:
             self.step = i
             self._set_note(0)
             t0 = _t.time()
+            self._step_t0 = t0
             yield i
             target = (i + 1) * self.n_win
             if self.done < target:                       # 兜底：窗口没 tick 满就补齐
@@ -261,13 +303,16 @@ class _WindowProgress:
     def tick(self, window_index):
         self.done += 1
         self._set_note(window_index)
-        self.bar.update(1)
+        if self._use_bar:
+            self.bar.update(1)
+        else:
+            self.bar.tick_line(window_index + 1)
 
     def write(self, text):
         try:
             self.bar.write(text)
         except Exception:
-            print(text, flush=True)
+            _log.key(text)
 
     def set_postfix_str(self, text, refresh=True):
         try:

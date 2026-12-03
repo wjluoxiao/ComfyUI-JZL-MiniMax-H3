@@ -169,6 +169,46 @@ class AudioIsolationTest(unittest.TestCase):
         for forbidden in ("empty_cache", "torch.zeros", "torch.empty", "del "):
             self.assertNotIn(forbidden, src, forbidden)
 
+    def test_cr_progress_filter_drops_carriage_returns(self):
+        """云机日志卡顿的根因修复：\r 型进度条刷新必须被丢掉，只留完整行。"""
+        from jzlswap import jzl_logs
+        import io as _io
+
+        class _Fake(_io.StringIO):
+            def isatty(self):
+                return False
+
+        f = jzl_logs._CRFilter(_Fake())
+        f.write("\rGenerating tokens:  10%|#  | 100/8192")
+        f.write("\rGenerating tokens:  55%|###| 4400/8192")
+        f.write("\rGenerating tokens: 100%|##| 8192/8192 [01:23<00:00]\n")
+        f.write("[JZL] 普通整行\n")
+        got = f.getvalue()
+        self.assertEqual(got.count("\n"), 2)                 # 只有 2 次真正换行
+        self.assertIn("100%", got)
+        self.assertNotIn("10%", got)                          # 中间刷新被丢掉
+        self.assertIn("[JZL] 普通整行", got)
+
+    def test_logging_helpers_are_used_instead_of_print(self):
+        """swap 节点不许再用裸 print / flush=True：统一走 jzl_logs（线程安全 + 屏蔽 \r）。"""
+        src = self.src
+        self.assertNotIn("print(", src)
+        self.assertNotIn("flush=True", src)
+        self.assertIn("_log.key(", src)
+        self.assertIn("from . import jzl_logs as _log", src)
+        # tokenize 期间必须屏蔽 \r 进度条（每窗口一条，云机上会撑满日志管道）
+        self.assertIn("_log.no_cr_progress()", src)
+
+    def test_window_progress_is_tty_aware(self):
+        """非终端（云机/docker）不能用 tqdm 的 \r 进度条，要退化成逐窗口一行。"""
+        import inspect
+        from jzlswap import h3_windows
+        src = inspect.getsource(h3_windows._WindowProgress)
+        self.assertIn("_log.is_tty()", src)
+        self.assertIn("_LineBar", src)
+        self.assertIn("mininterval=2.0", src)
+        self.assertTrue(hasattr(h3_windows, "_LineBar"))
+
     def test_audio_input_types(self):
         import torch
         wf = torch.zeros(1, 2, 4800)

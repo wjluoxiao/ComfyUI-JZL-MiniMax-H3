@@ -51,6 +51,7 @@ export function registerPanelOverride(nodeType, map) { if (nodeType && map) PANE
 // 面板标题的「按节点类型覆盖」：同一个面板 id 在不同节点上叫法不同
 // （导演台 / 短剧创作的 help = 📝 节点使用说明；人物替换 / 视频编辑的 help = 📝 提示词预设）。
 const PANEL_LABELS = new Map();
+export function registerPanelLabels(nodeType, map) { if (nodeType && map) PANEL_LABELS.set(nodeType, map); }
 
 function panelTitle(panelId, node) {
     const own = PANEL_LABELS.get(node?.type);

@@ -69,6 +69,7 @@ from .nodes_asset_manager import (
     _split_av_latent,
 )
 from .nodes import _resize, align_frame_count
+from . import jzl_logs as _log
 from . import h3_windows as _win
 
 TAG = "人物替换"
@@ -369,8 +370,8 @@ def _load_swap_skill(name, tag=None, custom=False):
         return read_custom_skill(name) if custom else read_builtin_skill(name)
     except Exception as e:
         where = "自定义" if custom else "内置"
-        print(f"[JZL-{tag}] ⚠️ {where} skill 读取失败（{name or '未选择'}）：{e}"
-              f" → 本次回退「界面输入」原文", flush=True)
+        _log.log(f"[JZL-{tag}] ⚠️ {where} skill 读取失败（{name or '未选择'}）：{e}"
+              f" → 本次回退「界面输入」原文")
         return None
 
 
@@ -411,13 +412,13 @@ def _swap_llm_call(prompt_cfg, system_prompt, user_msg, tag=None):
     tag = tag or TAG
     api_mode = _is_api_backend(prompt_cfg)
     backend_label = "在线API" if api_mode else "本地模型"
-    print(f"[JZL-{tag}] LLM 后端：{backend_label}（只使用该后端的参数）", flush=True)
+    _log.log(f"[JZL-{tag}] LLM 后端：{backend_label}（只使用该后端的参数）")
     try:
         if api_mode:
             from .nodes_llama import JZL_MiniMax_ScriptProcessor
             api = prompt_cfg.get("api") or {}
             if not str(api.get("model") or "").strip():
-                print(f"[JZL-{tag}] ⚠️ 在线 API 未填模型名 → 回退「界面输入」原文", flush=True)
+                _log.log(f"[JZL-{tag}] ⚠️ 在线 API 未填模型名 → 回退「界面输入」原文")
                 return None
             text = JZL_MiniMax_ScriptProcessor._call_api(
                 json.dumps(api, ensure_ascii=False), system_prompt, user_msg)
@@ -428,12 +429,12 @@ def _swap_llm_call(prompt_cfg, system_prompt, user_msg, tag=None):
             if not clip_name:
                 clip_name = _auto_pick_local_clip()
                 if clip_name:
-                    print(f"[JZL-{tag}] 未指定本地 CLIP 模型 → 自动使用本机「{clip_name}」"
+                    _log.log(f"[JZL-{tag}] 未指定本地 CLIP 模型 → 自动使用本机「{clip_name}」"
                           f"（想固定就在「📝 提示词预设 → CLIP 模型」里选一次，"
-                          f"没选时不会写进工作流，换机器也能跑）", flush=True)
+                          f"没选时不会写进工作流，换机器也能跑）")
             if not clip_name:
-                print(f"[JZL-{tag}] ⚠️ 未选择本地 CLIP 模型，本机也没有可用的文本编码器"
-                      f" → 回退「界面输入」原文", flush=True)
+                _log.log(f"[JZL-{tag}] ⚠️ 未选择本地 CLIP 模型，本机也没有可用的文本编码器"
+                      f" → 回退「界面输入」原文")
                 return None
             import comfy.sd
             import folder_paths as _fp
@@ -441,8 +442,8 @@ def _swap_llm_call(prompt_cfg, system_prompt, user_msg, tag=None):
             # 模型可能放在 models/text_encoders 或 models/clip → 两处都找
             clip_path = _fp.get_full_path("text_encoders", clip_name) or _fp.get_full_path("clip", clip_name)
             if not clip_path:
-                print(f"[JZL-{tag}] ⚠️ 找不到 CLIP 模型「{clip_name}」"
-                      f"（models/text_encoders 和 models/clip 里都没有）→ 回退「界面输入」原文", flush=True)
+                _log.log(f"[JZL-{tag}] ⚠️ 找不到 CLIP 模型「{clip_name}」"
+                      f"（models/text_encoders 和 models/clip 里都没有）→ 回退「界面输入」原文")
                 return None
             # 生成过程中的进度条会走 ComfyUI 的 PROGRESS_BAR_HOOK，它要读这两个属性；
             # 而 last_prompt_id 只在 prompt_worker 里赋值 → 在 HTTP 路由（LLM验证）里必须自己补
@@ -493,8 +494,8 @@ def _swap_llm_call(prompt_cfg, system_prompt, user_msg, tag=None):
                 except Exception:
                     pass
     except Exception as e:
-        print(f"[JZL-{tag}] ⚠️ LLM 调用失败（{type(e).__name__}: {e}）"
-              f" → 回退「界面输入」原文", flush=True)
+        _log.log(f"[JZL-{tag}] ⚠️ LLM 调用失败（{type(e).__name__}: {e}）"
+              f" → 回退「界面输入」原文")
         return None
     text = str(text or "").strip()
     if not text or text.startswith(("[API 错误]", "[LLM 错误]", "[API 配置错误]")):
@@ -503,8 +504,8 @@ def _swap_llm_call(prompt_cfg, system_prompt, user_msg, tag=None):
                          or "Authorization" in text):
             hint = ("\n   ↳ 这是**在线 API** 的鉴权错误：请检查「LLM 后端 = 在线API」里的 "
                     "API Key / Base URL / 模型名；若本来想用本地 CLIP，请把后端切到「本地模型」。")
-        print(f"[JZL-{tag}] ⚠️ LLM 返回异常（后端={backend_label}）：{text[:160] or '(空)'}"
-              f"{hint} → 回退「界面输入」原文", flush=True)
+        _log.log(f"[JZL-{tag}] ⚠️ LLM 返回异常（后端={backend_label}）：{text[:160] or '(空)'}"
+              f"{hint} → 回退「界面输入」原文")
         return None
     return text
 
@@ -954,12 +955,12 @@ def _build_swap_prompt(prompt_cfg, video_desc, image_desc, tag=None, audio_mode=
     if not text:
         return fallback
     if text.lstrip().startswith("{") or "===H3_PROMPT===" not in text:
-        print(f"[JZL-{tag}] ⚠️ LLM 输出不是标准六段式（疑似 JSON / 缺 ===H3_PROMPT===）"
-              f" → 已自动还原成字段格式", flush=True)
+        _log.log(f"[JZL-{tag}] ⚠️ LLM 输出不是标准六段式（疑似 JSON / 缺 ===H3_PROMPT===）"
+              f" → 已自动还原成字段格式")
     text = _normalize_llm_prompt(text)
     text = _apply_audio_mode(text, audio_mode)
     label = f"内置skill·{_skill_stem(skill_file)}" if source == "内置skill" else "自定义skill"
-    print(f"[JZL-{tag}] 提示词：{label} 生成完成（{len(text)} 字）", flush=True)
+    _log.log(f"[JZL-{tag}] 提示词：{label} 生成完成（{len(text)} 字）")
     return text
 
 
@@ -1127,11 +1128,11 @@ def _cache_source(frames, max_gb, tag=None):
         with torch.no_grad():
             for s in range(0, total, step):
                 out[s:s + step] = (frames[s:s + step].float().clamp(0.0, 1.0) * 255.0).round().to(torch.uint8)
-        print(f"[JZL-{tag}] 源片常驻内存 {need_gb:.1f}GB > {float(max_gb):.1f}GB → 已转 uint8 缓存"
+        _log.info(f"[JZL-{tag}] 源片常驻内存 {need_gb:.1f}GB > {float(max_gb):.1f}GB → 已转 uint8 缓存"
               f"（{need_gb / 4.0:.1f}GB，量化误差 1/255，不影响生成）")
         return out, True
     except Exception as e:
-        print(f"[JZL-{tag}] ⚠️ 源片转 uint8 失败（{type(e).__name__}: {e}）→ 沿用 float32")
+        _log.info(f"[JZL-{tag}] ⚠️ 源片转 uint8 失败（{type(e).__name__}: {e}）→ 沿用 float32")
         return frames, False
 
 
@@ -1149,6 +1150,17 @@ def _sigmas_from_text(text):
     if len(vals) < 2:
         raise ValueError(f"自定义 Sigmas 无效（至少 2 个值，末位通常为 0）：{text!r}")
     return vals
+
+
+def _first_pass_steps(sd):
+    """一采实际步数：自定义 sigmas 时 = 序列长度-1，否则取面板「步数」。"""
+    d = sd or {}
+    if str(d.get("sigmas_mode") or "scheduler") == "custom":
+        try:
+            return max(1, len(_sigmas_from_text(d.get("custom_sigmas"))) - 1)
+        except Exception:
+            return int(d.get("steps", 4) or 4)
+    return int(d.get("steps", 4) or 4)
 
 
 def _first_pass_desc(sd):
@@ -1186,13 +1198,13 @@ def _emit_ui(**payload):
 
 def _sep_line():
     """一行分隔线（日志分段用，纯排版）。"""
-    print(f"[JZL-{TAG}] ─────────────────────────────────────────────", flush=True)
+    _log.key(f"[JZL-{TAG}] ─────────────────────────────────────────────")
 
 
 def _hdr(line):
     """阶段标题：分隔线 + 「开始 XXX…（速度取决于硬件能力，请耐心等待！）」。"""
     _sep_line()
-    print(f"[JZL-{TAG}]   {line}", flush=True)
+    _log.key(f"[JZL-{TAG}]   {line}")
 
 
 def _fmt_secs(sec):
@@ -1243,8 +1255,7 @@ class _Heartbeat:
         def _run():
             while not self._stop.wait(self._interval):
                 try:
-                    print(f"[JZL-{TAG}]     ⏳ {self._fn()}｜已用 {_fmt_secs(time.time() - t0)}",
-                          flush=True)
+                    _log.key(f"[JZL-{TAG}]    ⏳ {self._fn()}｜已用 {_fmt_secs(time.time() - t0)}")
                 except Exception:
                     return
 
@@ -1270,11 +1281,11 @@ def _plan_line(label, steps, n_win):
     """
     steps, n_win = max(1, int(steps)), max(1, int(n_win))
     if n_win == 1:
-        print(f"[JZL-{TAG}]   {label}计划：{steps} 步 × 1 个窗口 = {steps} 次模型前向", flush=True)
+        _log.log(f"[JZL-{TAG}]   {label}计划：{steps} 步 × 1 个窗口 = {steps} 次模型前向")
         return
-    print(f"[JZL-{TAG}]   {label}计划：{steps} 步 × {n_win} 个窗口 = {steps * n_win} 次模型前向；"
+    _log.log(f"[JZL-{TAG}]   {label}计划：{steps} 步 × {n_win} 个窗口 = {steps * n_win} 次模型前向；"
           f"进度条 {steps * n_win} 格（1 格 = 1 个窗口，每步按顺序算全部 {n_win} 个窗口）",
-          flush=True)
+          )
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1418,7 +1429,7 @@ def _parse_swap_settings(raw):
         try:
             got = json.loads(raw)
         except Exception:
-            print(f"[JZL-{TAG}] ⚠️ 节点配置 JSON 解析失败 → 本次全部使用默认配置")
+            _log.log(f"[JZL-{TAG}] ⚠️ 节点配置 JSON 解析失败 → 本次全部使用默认配置")
             got = None
         if isinstance(got, dict):
             for grp in ("gen_params", "sample_decode", "save", "prompt_cfg"):
@@ -1602,13 +1613,13 @@ def _free_before_sampling(tag=None):
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
     except Exception as e:
-        print(f"[JZL-{tag}] ⚠️ 释放显存失败（{type(e).__name__}: {e}）", flush=True)
+        _log.log(f"[JZL-{tag}] ⚠️ 释放显存失败（{type(e).__name__}: {e}）")
     after = _ram_gb()
     if before and after:
-        print(f"[JZL-{tag}] 采样前释放显存：{before[0]:.1f} → {after[0]:.1f} GB"
-              f"（共 {after[1]:.1f} GB，给 UNET 留出 {after[1] - after[0]:.1f} GB）", flush=True)
+        _log.info(f"[JZL-{tag}] 采样前释放显存：{before[0]:.1f} → {after[0]:.1f} GB"
+              f"（共 {after[1]:.1f} GB，给 UNET 留出 {after[1] - after[0]:.1f} GB）")
     elif after:
-        print(f"[JZL-{tag}] 采样前已用 {after[0]:.1f}/{after[1]:.1f} GB", flush=True)
+        _log.log(f"[JZL-{tag}] 采样前已用 {after[0]:.1f}/{after[1]:.1f} GB")
 
 
 def _vram_txt():
@@ -1635,7 +1646,7 @@ def _log_peak(tag=None, label="采样峰值"):
         torch.cuda.reset_peak_memory_stats()
         now = _ram_gb()
         tail = f"｜卡上已用 {now[0]:.1f}/{now[1]:.1f} GB" if now else ""
-        print(f"[JZL-{tag}] {label}显存：torch 峰值 {peak:.1f} GB{tail}", flush=True)
+        _log.log(f"[JZL-{tag}] {label}显存：torch 峰值 {peak:.1f} GB{tail}")
     except Exception:
         pass
 
@@ -1714,8 +1725,8 @@ def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
         pw, ph = int(tv.shape[-1]) * 16, int(tv.shape[-2]) * 16
     except Exception:
         pw, ph = sec_w, sec_h
-    print(f"[JZL-{TAG}]   二采放大：{os.path.basename(model_file or '内置模型')} "
-          f"{sec_w}x{sec_h} → {pw}x{ph}｜{time.time() - _t:.1f} 秒", flush=True)
+    _log.info(f"[JZL-{TAG}]   二采放大：{os.path.basename(model_file or '内置模型')} "
+          f"{sec_w}x{sec_h} → {pw}x{ph}｜{time.time() - _t:.1f} 秒")
     merged = LTXVConcatAVLatent.execute(up, audio_latent).args[0]
 
     ws2 = _win.WindowSet(windows, window_conds, total_aligned)
@@ -1730,7 +1741,7 @@ def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
         if len(vals) < 2:
             raise ValueError("自定义 Sigmas 无效（至少 2 个，末位通常为 0）")
         sampler = second_cfg.get("sampler") or "euler"
-        print(f"[JZL-{TAG}]   二采：{sampler}｜自定义 sigmas {text}｜{pw}x{ph}", flush=True)
+        _log.info(f"[JZL-{TAG}]   二采：{sampler}｜自定义 sigmas {text}｜{pw}x{ph}")
         _plan_line("二采", len(vals) - 1, len(windows))
         _t = time.time()
         out = _win.sample_windowed(model, cond, merged, seed,
@@ -1743,9 +1754,9 @@ def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
         sig2, _sampler2 = _win.make_sigmas(
             model, second_cfg.get("sampler") or "euler",
             second_cfg.get("scheduler") or "simple", _steps2, _den2)
-        print(f"[JZL-{TAG}]   二采：{_sampler2} {_steps2} 步｜"
+        _log.log(f"[JZL-{TAG}]   二采：{_sampler2} {_steps2} 步｜"
               f"{second_cfg.get('scheduler') or 'simple'}｜"
-              f"降噪 {_den2:.2f}｜{pw}x{ph}", flush=True)
+              f"降噪 {_den2:.2f}｜{pw}x{ph}")
         _plan_line("二采", max(1, int(sig2.numel()) - 1), len(windows))
         _t = time.time()
         out = _win.sample_windowed(model, cond, merged, seed,
@@ -1754,7 +1765,7 @@ def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
                                    scheduler=second_cfg.get("scheduler") or "simple",
                                    denoise=_den2, sigmas=sig2,
                                    disable_pbar=not _bar_enabled(), tag=TAG)
-    print(f"[JZL-{TAG}]   二采完成：{time.time() - _t:.1f} 秒", flush=True)
+    _log.log(f"[JZL-{TAG}]   二采完成：{time.time() - _t:.1f} 秒")
     return out
 
 
@@ -1876,10 +1887,10 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                           f"→ 本次回退：能拿到源片原声就用原声，否则成片无声")
             else:
                 _warn_audio_ref_variant(model, True, TAG)
-                print(f"[JZL-{TAG}] 音频：参考音频（音色进参考编码）"
+                _log.log(f"[JZL-{TAG}] 音频：参考音频（音色进参考编码）"
                       f"｜参考音轨 {_audio_duration(ref_audio_enc):.2f} 秒"
                       f"｜<Audio 1> 已作为 reference block 送入模型，模型据此生成同音色音轨与口型；"
-                      f"源片原声不使用", flush=True)
+                      f"源片原声不使用")
         elif audio_mode == "模型生成" and not use_model_audio:
             _log_once(f"[JZL-{TAG}] ⚠️ 选了「模型生成」但没接「音频VAE」→ 本次回退："
                       f"能拿到源片原声就用原声，否则成片无声")
@@ -1893,10 +1904,10 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
         if ref_audio_enc is not None:
             pass                      # 日志已在上面打过
         elif use_model_audio:
-            print(f"[JZL-{TAG}] 音频：模型生成（解码模型音轨；源音频不参与参考编码）", flush=True)
+            _log.log(f"[JZL-{TAG}] 音频：模型生成（解码模型音轨；源音频不参与参考编码）")
         elif keep_original_audio:
-            print(f"[JZL-{TAG}] 音频：使用原声（只按帧号切片落盘）"
-                  f"｜源音频不参与参考编码｜latent 音频不解码｜音频VAE 不使用", flush=True)
+            _log.log(f"[JZL-{TAG}] 音频：使用原声（只按帧号切片落盘）"
+                  f"｜源音频不参与参考编码｜latent 音频不解码｜音频VAE 不使用")
         else:
             _log_once(f"[JZL-{TAG}] ⚠️ 没接「源视频原声」→ 成片将没有声音"
                       f"（把 AUDIO 接上可保留原音，或在「视频参数设置 → 声音来源」"
@@ -1918,12 +1929,12 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
             n_before = total_src
             frames_src = _resample_to_24(frames_src, src_fps)
             total_src = int(frames_src.shape[0])
-            print(f"[JZL-{TAG}] 源片帧率 {src_fps:g}fps"
+            _log.log(f"[JZL-{TAG}] 源片帧率 {src_fps:g}fps"
                   f"（{n_before} 帧 / 原声 {audio_dur:.2f} 秒）→ 已升帧到 {VIDEO_FPS}fps："
-                  f"{total_src} 帧 = {total_src / float(VIDEO_FPS):.2f} 秒（时长不变）", flush=True)
+                  f"{total_src} 帧 = {total_src / float(VIDEO_FPS):.2f} 秒（时长不变）")
         elif audio_dur is not None:
-            print(f"[JZL-{TAG}] 源片帧率：{total_src} 帧 / 原声 {audio_dur:.2f} 秒"
-                  f" ≈ {total_src / max(audio_dur, 1e-6):.1f}fps → 按 {VIDEO_FPS}fps 处理", flush=True)
+            _log.log(f"[JZL-{TAG}] 源片帧率：{total_src} 帧 / 原声 {audio_dur:.2f} 秒"
+                  f" ≈ {total_src / max(audio_dur, 1e-6):.1f}fps → 按 {VIDEO_FPS}fps 处理")
 
         if str(aspect_ratio).startswith("跟随源片"):
             width, height = _canvas_for_ratio(src_w, src_h, megapixels)
@@ -1945,21 +1956,21 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 continue
             ref_imgs.append(_as_4d(img)[:1])
         if not ref_imgs:
-            print(f"[JZL-{TAG}] ⚠️ 没有接任何定妆图「ref_image_N」：只能靠提示词猜身份，换人效果会很差")
+            _log.log(f"[JZL-{TAG}] ⚠️ 没有接任何定妆图「ref_image_N」：只能靠提示词猜身份，换人效果会很差")
 
         # 本节点整片是「联合窗口采样」：每一步切成若干窗口分别预测再混合。
         # SelfLift 的渐进分辨率是整段一次采样（内部改用低分辨率模型跑前缀），插不进窗口混合，
         # 所以这里直接按常规采样跑，并且明确告警（面板已不再提供 SelfLift 选项）。
         if str(sd.get("sample_mode") or SAMPLE_MODE_NORMAL) == SAMPLE_MODE_SELFLIFT:
-            print(f"[JZL-{TAG}] ⚠️「采样分类=SelfLift采样」不适用于本节点（联合窗口采样必须整段同一分辨率）"
-                  f" → 本次按常规采样执行，步数用「采样步数」那一项", flush=True)
+            _log.log(f"[JZL-{TAG}] ⚠️「采样分类=SelfLift采样」不适用于本节点（联合窗口采样必须整段同一分辨率）"
+                  f" → 本次按常规采样执行，步数用「采样步数」那一项")
             sd = dict(sd)
             sd["sample_mode"] = SAMPLE_MODE_NORMAL
 
         use_second = bool(second_cfg["enabled"])
         sec_w, sec_h = _second_canvas(gp, width, height)
         if use_second and sec_w * sec_h < width * height:
-            print(f"[JZL-{TAG}] ⚠️ 二采画布 {sec_w}×{sec_h} 比一采 {width}×{height} 还小"
+            _log.log(f"[JZL-{TAG}] ⚠️ 二采画布 {sec_w}×{sec_h} 比一采 {width}×{height} 还小"
                   f"（{sec_w * sec_h / float(width * height):.2f}x 面积）→ 二采只会更糊，本次跳过")
             use_second = False
 
@@ -1971,10 +1982,10 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
         counter0 = _next_counter(out_dir, f"{safe_story}_{batch}次生成分段")
 
         _sep_line()
-        print(f"[JZL-{TAG}]   源片输入：帧数 {frames_in_shape[0]} × 宽 {src_w} × 高 {src_h}"
-              f"（{total_src} 帧 = {total_src / float(VIDEO_FPS):.2f} 秒 @{VIDEO_FPS}fps）", flush=True)
-        print(f"[JZL-{TAG}]   成片参数：宽 {width} ｜ 高 {height}｜单段上限 {window_frames} 帧"
-              f"｜重叠 {overlap} 帧", flush=True)
+        _log.key(f"[JZL-{TAG}]   源片 {src_w}×{src_h}｜{total_src} 帧 = "
+                 f"{total_src / float(VIDEO_FPS):.2f} 秒 @{VIDEO_FPS}fps"
+                 f"  →  成片 {width}×{height}｜{len(windows)} 段 × 上限 {window_frames} 帧"
+                 f"（重叠 {overlap}）")
         # 视频帧数按 24fps 解释；用「原声时长」做交叉校验 —— 两者对不上就说明接进来的视频
         # 不是你以为的那条（帧率被改写、多条视频被拼接、或文件本身更长）
         if keep_original_audio:
@@ -1984,30 +1995,22 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 _aud_s = float(_wf.shape[-1]) / float(_sr)
                 _vid_s = total_src / float(VIDEO_FPS)
                 if abs(_aud_s - _vid_s) > 0.5:
-                    print(f"[JZL-{TAG}] ⚠️ 视频与原声长度不一致：视频 {_vid_s:.2f} 秒"
+                    _log.log(f"[JZL-{TAG}] ⚠️ 视频与原声长度不一致：视频 {_vid_s:.2f} 秒"
                           f"（{total_src} 帧 @24fps），原声 {_aud_s:.2f} 秒"
                           f"（差 {abs(_aud_s - _vid_s):.2f} 秒）。\n"
                           f"    常见原因：①「加载视频」的 fps 设错（把 30fps 视频当 24fps 载入会变长/变短）；"
                           f"② 接进来的是多条视频拼起来的；③ 选错文件。"
-                          f"建议先确认加载节点显示的帧数/时长。", flush=True)
-        print(f"[JZL-{TAG}]   分段信息：{_win.describe(windows, total_aligned)}"
-              f"（整片对齐到 {total_aligned} 帧，成片再裁回 {total_src} 帧）", flush=True)
-        print(f"[JZL-{TAG}]   采样信息：整段一次采样跑完，逐窗口预测后在重叠区按斜坡混合；"
-              f"窗口之间不传递已解码画面 → 不累积漂移", flush=True)
-        print(f"[JZL-{TAG}]   参考信息：{len(ref_imgs)} 张定妆图（放大 {ref_scale:.1f}×，面积倍率）"
-              f"｜音频：{audio_out_label}"
-              f"｜二采：{(str(sec_w) + '×' + str(sec_h)) if use_second else '关闭'}", flush=True)
-        print(f"[JZL-{TAG}]   落盘信息：{out_dir}{os.sep}{safe_story}_…mp4"
-              f"（「分段输出」= 文件夹/{safe_story}）", flush=True)
-        # 配置总览：把用户最关心的三项（LLM 增强 / 采样步数 / 分段数）放在最前面，
-        # 出问题时一眼能看出这次到底按什么配置跑的。
-        print(f"[JZL-{TAG}]   本次配置：LLM增强={_prompt_cfg_label(cfg.get('prompt_cfg') or {})}"
-              f"｜采样 {sd.get('sampler') or 'res_multistep'} "
-              f"{int(sd.get('steps', 4) or 4)} 步"
-              f"｜分段 {len(windows)} 段（单段上限 {window_frames} 帧）"
-              f"｜画布 {width}×{height}｜二采 {'开' if use_second else '关'}"
-              f"｜声音 {audio_out_label}",
-              flush=True)
+                          f"建议先确认加载节点显示的帧数/时长。")
+        _log.log(f"[JZL-{TAG}]   分段：{_win.describe(windows, total_aligned)}"
+                 f"（整片对齐 {total_aligned} 帧，成片裁回 {total_src} 帧）")
+        # 配置总览：LLM / 采样 / 二采 / 声音 / 参考图 —— 出问题时一眼看出这次按什么配置跑的
+        _log.key(f"[JZL-{TAG}]   配置：LLM={_prompt_cfg_label(cfg.get('prompt_cfg') or {})}"
+                 f"｜采样 {sd.get('sampler') or 'euler'} "
+                 f"{_first_pass_steps(sd)} 步"
+                 f"｜二采 {(str(sec_w) + '×' + str(sec_h)) if use_second else '关'}"
+                 f"｜声音 {audio_out_label}"
+                 f"｜定妆图 {len(ref_imgs)} 张（×{ref_scale:.1f}）")
+        _log.log(f"[JZL-{TAG}]   落盘：{out_dir}{os.sep}{safe_story}_…mp4")
 
         ref_names = {"image": [f"定妆图{k + 1}" for k in range(len(ref_imgs))],
                      "video": ["源片"], "audio": ["源片原声"]}
@@ -2018,16 +2021,14 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
         video_shrink = float(gp.get("video_shrink", 1.0) or 1.0)
         vision_shrink = float(gp.get("vision_shrink", 1.0) or 1.0)
         if abs(video_shrink - 1.0) > 1e-6 or abs(vision_shrink - 1.0) > 1e-6:
-            print(f"[JZL-{TAG}]   编码设置：参考图放大 {ref_scale:.2f}×｜输入视频 ×{video_shrink:.2f}"
-                  f"｜文本视觉 ×{vision_shrink:.2f}（相对生成分辨率，不改生成画布）", flush=True)
+            _log.info(f"[JZL-{TAG}]   编码设置：输入视频 ×{video_shrink:.2f}｜文本视觉 ×{vision_shrink:.2f}")
 
         # 画布去重：二采画布与一采相同（面积倍数=1.0 / 目标分辨率=一采）时不再重复编码一遍
         canvases = [(width, height)]
         if use_second and (sec_w, sec_h) not in canvases:
             canvases.append((sec_w, sec_h))
         elif use_second:
-            print(f"[JZL-{TAG}]   二采画布与一采相同（{sec_w}x{sec_h}）→ 复用同一份编码，不重复编码",
-                  flush=True)
+            _log.info(f"[JZL-{TAG}]   二采画布与一采相同（{sec_w}x{sec_h}）→ 复用同一份编码")
 
         # ═══ 阶段 1：VAE 编码全部窗口的参考素材（VAE 只加载这一次）═══
         jobs = {c: [] for c in canvases}
@@ -2057,16 +2058,15 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                         slot_names=ref_names, probe=None, defer=jobs[(cw, ch)],
                     video_shrink=video_shrink, vision_shrink=vision_shrink)
                 _done_win += 1
-                print(f"[JZL-{TAG}]   参考素材 第 {_done_win}/{_n_win_total} 段编码完成"
-                      f"（{cw}x{ch}｜参考 {ref_n_last} 帧）｜耗时 {_fmt_secs(time.time() - _t_one)}",
-                      flush=True)
+                _log.log(f"[JZL-{TAG}]   参考素材 第 {_done_win}/{_n_win_total} 段编码完成"
+                      f"（{cw}x{ch}｜参考 {ref_n_last} 帧）｜耗时 {_fmt_secs(time.time() - _t_one)}")
                 try:
                     del clip_frames
                 except Exception:
                     pass
             _n_win = len(jobs[(cw, ch)])
-            print(f"[JZL-{TAG}]   ✅ 参考素材编码完成（{cw}x{ch}）：{_n_win} 个窗口"
-                  f"｜本画布 {_fmt_secs(time.time() - _enc_t)}", flush=True)
+            _log.log(f"[JZL-{TAG}]   ✅ 参考素材编码完成（{cw}x{ch}）：{_n_win} 个窗口"
+                  f"｜本画布 {_fmt_secs(time.time() - _enc_t)}")
             _enc_t = time.time()
 
         # ═══ 阶段 2：文本编码（文本编码器只加载这一次，全部窗口一起做完）═══
@@ -2083,10 +2083,10 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 _torch.cuda.empty_cache()
             _r = _ram_gb()
             if _r:
-                print(f"[JZL-{TAG}]   编码前释放显存：已用 {_r[0]:.1f}/{_r[1]:.1f} GB"
-                      f"（给 {len(windows)} 个窗口的文本编码腾空间）", flush=True)
+                _log.info(f"[JZL-{TAG}]   编码前释放显存：已用 {_r[0]:.1f}/{_r[1]:.1f} GB"
+                      f"（给 {len(windows)} 个窗口的文本编码腾空间）")
         except Exception as _fe:
-            print(f"[JZL-{TAG}]   ⚠️ 文本编码前释放显存失败：{type(_fe).__name__}: {_fe}", flush=True)
+            _log.log(f"[JZL-{TAG}]   ⚠️ 文本编码前释放显存失败：{type(_fe).__name__}: {_fe}")
 
         conds = {}
         _t2 = time.time()
@@ -2102,7 +2102,9 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 _nvis = sum(int(it["data"].shape[0]) for it in j["ref_items"] if it.get("type") == "video")
                 _t_one = time.time()
                 with _Heartbeat(lambda: f"仍在编码提示词 第 {_done_txt + 1}/{_n_txt_total} 段"
-                                        f"（{cw}x{ch}｜视觉 {_nvis} 帧）"):
+                                        f"（{cw}x{ch}｜视觉 {_nvis} 帧）"), _log.no_cr_progress():
+                    # clip.tokenize 内部会新建一条 "Generating tokens" 的 \r 进度条（每个窗口一条），
+                    # 云机上会把日志管道刷满 → 这里屏蔽掉，只留我们自己的「第 N/M 段完成」。
                     got.append(_cond_from_parts(j["clip"], j["prompt"], j["ref_items"], j["ref_blocks"]))
                 _dt = time.time() - _t_one
                 # 这一段用完了：视觉帧原图 / VAE latent / prompt 都不再被读（cond 内部已持有编码结果），
@@ -2113,16 +2115,15 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 _txt_times.append(_dt)
                 _done_txt += 1
                 _eta = (sum(_txt_times) / len(_txt_times)) * (_n_txt_total - _done_txt)
-                print(f"[JZL-{TAG}]   第 {_done_txt}/{_n_txt_total} 段编码完成"
+                _log.log(f"[JZL-{TAG}]   第 {_done_txt}/{_n_txt_total} 段编码完成"
                       f"（{cw}x{ch}｜视觉 {_nvis} 帧）｜耗时 {_fmt_secs(_dt)}"
                       f"｜累计 {_fmt_secs(time.time() - _t_all)}"
-                      f"｜显存 {_vram_txt()}"
-                      + (f"｜预计剩余 {_fmt_secs(_eta)}" if _done_txt < _n_txt_total else ""),
-                      flush=True)
+        
+                      + (f"｜预计剩余 {_fmt_secs(_eta)}" if _done_txt < _n_txt_total else ""))
             conds[(cw, ch)] = got
             jobs[(cw, ch)] = None
-        print(f"[JZL-{TAG}]   ✅ 全部编码完成 ｜总耗时 {_fmt_secs(time.time() - _t_all)}"
-              f"（{len(windows)} 个窗口 × {len(canvases)} 种画布）", flush=True)
+        _log.log(f"[JZL-{TAG}]   ✅ 全部编码完成 ｜总耗时 {_fmt_secs(time.time() - _t_all)}"
+              f"（{len(windows)} 个窗口 × {len(canvases)} 种画布）")
         _enc_t = time.time()
 
         # 文本编码器（32B int4 ≈ 十几 GB）用完就放：不清掉引用的话它会一直驻留显存
@@ -2133,7 +2134,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
 
         # ═══ 阶段 3：一采（整片一次采样）═══
         seed_i = int(_resolve_seed(seed_mode, int(seed or 0), 0))
-        print(f"[JZL-{TAG}]   随机种子：{seed_i}（{seed_mode}）", flush=True)
+        _log.log(f"[JZL-{TAG}]   随机种子：{seed_i}（{seed_mode}）")
         _emit_ui(jzl_swap_seed=[str(seed_i)])
         ws1 = _win.WindowSet(windows, conds[(width, height)], total_aligned)
         conditioning = _win.windowed_conditioning(ws1)
@@ -2141,8 +2142,8 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
         _free_before_sampling()
         _hdr(f"开始采样…（{len(windows)} 段逐段预测后混合；每步要算全部 {len(windows)} 段，"
              f"进度会一格一格走，请耐心等待！）")
-        print(f"[JZL-{TAG}]   采样信息：{_first_pass_desc(sample_decode)}"
-              f"｜画布 {width}×{height}｜整片 {total_aligned} 帧 / {len(windows)} 段", flush=True)
+        _log.log(f"[JZL-{TAG}]   采样信息：{_first_pass_desc(sample_decode)}"
+              f"｜画布 {width}×{height}｜整片 {total_aligned} 帧 / {len(windows)} 段")
         _a_mode = str(sample_decode.get("sigmas_mode") or "scheduler")
         _a_sampler = sample_decode.get("sampler") or "euler"
         if _a_mode == "custom":
@@ -2170,9 +2171,9 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
             disable_pbar=not _bar_enabled(), tag=TAG)
         _cost = time.time() - _t
         _fwd = max(1, _steps * len(windows))
-        print(f"[JZL-{TAG}]   ✅ 一采完成：{_fmt_secs(_cost)}"
+        _log.log(f"[JZL-{TAG}]   ✅ 一采完成：{_fmt_secs(_cost)}"
               f"（{_steps} 步 × {len(windows)} 段 = {_fwd} 次前向，"
-              f"平均 {_cost / _fwd:.1f} 秒/段/步）", flush=True)
+              f"平均 {_cost / _fwd:.1f} 秒/段/步）")
         _log_peak(label="一采")
 
         # ═══ 阶段 3b：二采（放大 latent 后按同一套窗口再跑一次）═══
@@ -2182,8 +2183,8 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                     model, samples, conds[(sec_w, sec_h)], windows, total_aligned,
                     sec_w, sec_h, gp, second_cfg, sample_decode, seed_i)
             except Exception as _se:
-                print(f"[JZL-{TAG}] ⚠️ 二采失败，退回一采结果"
-                      f"（{type(_se).__name__}: {_se}）", flush=True)
+                _log.log(f"[JZL-{TAG}] ⚠️ 二采失败，退回一采结果"
+                      f"（{type(_se).__name__}: {_se}）")
 
         # ═══ 阶段 4：解码 / 音轨 / 落盘 ═══
         # 长片按「解码块」分组解码：每块解完立刻落盘并释放，峰值内存恒定在一块的量级
@@ -2194,8 +2195,8 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
 
         _hdr(f"开始解码…（共 {len(chunks)} 块；速度取决于硬件能力，请耐心等待！）")
         if grouped:
-            print(f"[JZL-{TAG}]   解码方式：整片分 {len(chunks)} 块（每块 ≤ {DECODE_FRAMES_BUDGET} 帧，"
-                  f"块间带 34 帧上下文）→ 逐块解码落盘，内存不随片长增长", flush=True)
+            _log.log(f"[JZL-{TAG}]   解码方式：整片分 {len(chunks)} 块（每块 ≤ {DECODE_FRAMES_BUDGET} 帧，"
+                  f"块间带 34 帧上下文）→ 逐块解码落盘，内存不随片长增长")
             total_out = 0
             for i, ch in enumerate(chunks):
                 _t = time.time()
@@ -2215,9 +2216,9 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                                          counter=counter0 + i, batch=batch)
                 out_files.append(path)
                 total_out += n
-                print(f"[JZL-{TAG}]   第 {i + 1}/{len(chunks)} 块已落盘：{path}"
+                _log.log(f"[JZL-{TAG}]   第 {i + 1}/{len(chunks)} 块已落盘：{path}"
                       f"（{n} 帧，源片 {ch['frame_start']}..{ch['frame_start'] + n}）"
-                      f"｜耗时 {_fmt_secs(time.time() - _t)}", flush=True)
+                      f"｜耗时 {_fmt_secs(time.time() - _t)}")
                 del image, audio, chunk_audio
                 try:
                     import torch as _tc
@@ -2233,14 +2234,14 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
             if image is None:
                 raise RuntimeError("VAE 解码返回空画面（检查「视觉VAE」是否接对、是否与模型匹配）")
             raw = int(image.shape[0])
-            print(f"[JZL-{TAG}]   解码完成：{raw} 帧｜耗时 {_fmt_secs(time.time() - _t)}", flush=True)
+            _log.log(f"[JZL-{TAG}]   解码完成：{raw} 帧｜耗时 {_fmt_secs(time.time() - _t)}")
 
             if raw > total_src:
                 image = image[:total_src]
-                print(f"[JZL-{TAG}]   对齐源片长度：{raw} → {total_src} 帧"
-                      f"（补出来的 {raw - total_src} 帧是对齐余量）", flush=True)
+                _log.info(f"[JZL-{TAG}]   对齐源片长度：{raw} → {total_src} 帧"
+                      f"（补出来的 {raw - total_src} 帧是对齐余量）")
             elif raw < total_src:
-                print(f"[JZL-{TAG}]   ⚠️ 解码只有 {raw} 帧 < 源片 {total_src} 帧", flush=True)
+                _log.log(f"[JZL-{TAG}]   ⚠️ 解码只有 {raw} 帧 < 源片 {total_src} 帧")
             total_out = int(image.shape[0])
             offset = 0
 
@@ -2266,15 +2267,15 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                     path = _save_segment_mp4(image[a:b], piece_audio, out_dir, i + 1,
                                              story_name=safe_story, counter=counter0 + i, batch=batch)
                     out_files.append(path)
-                    print(f"[JZL-{TAG}] 分段 {i + 1}/{len(pieces)} 已落盘：{path}"
-                          f"（{b - a} 帧）", flush=True)
+                    _log.log(f"[JZL-{TAG}] 分段 {i + 1}/{len(pieces)} 已落盘：{path}"
+                          f"（{b - a} 帧）")
             else:
                 lbl = f"{batch}次生成成片"
                 only = _save_segment_mp4(image, audio, out_dir, 0, story_name=safe_story,
                                          counter=_next_counter(out_dir, f"{safe_story}_{lbl}"),
                                          batch=batch, label=lbl)
                 out_files = [only]
-                print(f"[JZL-{TAG}] 成片已落盘：{only}", flush=True)
+                _log.log(f"[JZL-{TAG}] 成片已落盘：{only}")
 
         videos = []
         try:
@@ -2282,16 +2283,16 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
             for _p in out_files:
                 videos.append(VideoFromFile(_p))
         except Exception as _ve:
-            print(f"[JZL-{TAG}] ⚠️ 无法把落盘文件包成 VIDEO 输出：{_ve}", flush=True)
+            _log.log(f"[JZL-{TAG}] ⚠️ 无法把落盘文件包成 VIDEO 输出：{_ve}")
 
-        print(f"[JZL-{TAG}] ─────────────────────────────────────────────")
-        print(f"[JZL-{TAG}] 成片合计 {total_out} 帧 = {total_out / float(VIDEO_FPS):.2f} 秒"
+        _log.log(f"[JZL-{TAG}] ─────────────────────────────────────────────")
+        _log.log(f"[JZL-{TAG}] 成片合计 {total_out} 帧 = {total_out / float(VIDEO_FPS):.2f} 秒"
               f"（源片 {total_src} 帧 = {total_src / float(VIDEO_FPS):.2f} 秒"
               f"，{len(windows)} 个窗口一次采样"
-              + (f"｜{len(chunks)} 块解码" if grouped else "") + "）", flush=True)
+              + (f"｜{len(chunks)} 块解码" if grouped else "") + "）")
         if grouped or len(out_files) > 1:
-            print(f"[JZL-{TAG}] 已落盘 {len(out_files)} 段：把「分段视频」接到 "
-                  f"「XB-BOX - 🎬 视频批量拼接」勾选「拼接保存」即可无损拼成一整条", flush=True)
+            _log.log(f"[JZL-{TAG}] 已落盘 {len(out_files)} 段：把「分段视频」接到 "
+                  f"「XB-BOX - 🎬 视频批量拼接」勾选「拼接保存」即可无损拼成一整条")
         return io.NodeOutput(videos, ui={"jzl_swap_prompt": [prompt],
                                          "jzl_swap_seed": [str(seed_i)]})
 
@@ -2398,10 +2399,10 @@ class JZL_MiniMaxVideoEdit(JZL_MiniMaxCharacterSwap):
             # 参考音频：这个节点没有对应端口（素材全部走总线）→ 直接取总线里的第 1 条音频（音频1）
             ref_audio = bus.get(_BUS_AUDIO_KEYS[0]) if isinstance(bus, dict) else None
             n_img = sum(1 for v in ref_images.values() if v is not None)
-            print(f"[JZL-{TAG}] 素材总线：源视频 = 视频{slot + 1}"
+            _log.log(f"[JZL-{TAG}] 素材总线：源视频 = 视频{slot + 1}"
                   f"｜源原声 = {'有' if source_audio is not None else '无'}"
                   f"｜参考图 {n_img} 张"
-                  f"｜参考音频 = {'有' if ref_audio is not None else '无'}", flush=True)
+                  f"｜参考音频 = {'有' if ref_audio is not None else '无'}")
             return super().execute(
                 source_video=source_video, video_desc=video_desc, image_desc=image_desc,
                 story_name=story_name, manager_settings=manager_settings,
