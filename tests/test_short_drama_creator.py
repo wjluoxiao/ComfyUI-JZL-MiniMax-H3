@@ -627,6 +627,44 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertIn('field("视频解码", el("div", "font-size:13px;color:var(--descrip-text,var(--jz-text-dim));padding:2px 0;border:none;background:transparent;"', js)
         self.assertIn('field("音频解码", el("div", "font-size:13px;color:var(--descrip-text,var(--jz-text-dim));padding:2px 0;border:none;background:transparent;"', js)
 
+    def test_hidden_inputs_sockets_removed_in_js(self):
+        """隐藏 widget 必须同时删掉它的输入圆点（schema socketless 在老前端不生效）。
+
+        否则圆点仍可连线、类型显示为 combo/number、悬停还弹 tooltip（用户接错线的元凶）。
+        """
+        for name in ("short_drama_creator.js", "asset_manager.js"):
+            js = _read(os.path.join(_ROOT, "js", name))
+            self.assertIn("const _dropNames = new Set([...hiddenNames]", js, name)
+            self.assertIn("self.removeInput(k)", js, name)
+            # 只删隐藏名单里的，绝不删 model/clip/vae/audio_vae
+            seg = js[js.index("const _dropNames = new Set([...hiddenNames]"):]
+            seg = seg[:seg.index("} catch (_) {}", 400)]
+            self.assertNotIn('"model"', seg, name)
+            self.assertNotIn('"clip"', seg, name)
+
+    def test_hidden_inputs_are_socketless(self):
+        """JS 隐藏的原生 widget 必须 socketless：否则残留输入圆点（鼠标悬停冒出一串 tooltip）→ 用户接错线。
+
+        覆盖「短剧创作」与「短剧导演台」两个节点：run_mode / 画幅 / MP / 时长 / 放大 / 段数 / 风格 / 保存目录
+        都由面板控制、界面上不显示，绝不能再留可连线的输入口。
+        """
+        import re
+        hidden = ["run_mode", "aspect_ratio", "megapixels", "duration",
+                  "scale_factor", "upscale_scale", "video_count", "story_style", "story_name"]
+        for path, lo, hi in ((PY_FILE, "class JZL_MiniMaxAssetManagerShortDramaCreator", None),
+                             (os.path.join(_ROOT, "nodes_asset_manager.py"),
+                              "class JZL_MiniMaxAssetManagerShortDrama(", None)):
+            src = _read(path)
+            cls = src[src.index(lo):]
+            blk = cls[cls.index("inputs=["):]
+            blk = blk[:blk.index("outputs=[")]
+            for nm in hidden:
+                m = re.search(r'io\.\w+\.Input\("%s"' % nm, blk)
+                self.assertIsNotNone(m, f"{path}:{nm}")
+                seg = blk[m.start():m.start() + 600]
+                seg = seg[:seg.index('),\n') + 3] if '),\n' in seg else seg
+                self.assertIn("socketless=True", seg, f"{path}:{nm} 缺少 socketless")
+
     def test_load_manager_keeps_lists_payload(self):
         """loadManager 必须把 loadLists() 的列表一起返回（漏掉 → 面板拿不到模型列表，下拉全变「未找到」）。
 

@@ -5450,6 +5450,29 @@ app.registerExtension({
                 // 关键：无条件强制布局高度为 0（原生 widget 没有 computeSize，必须无条件赋值）
                 w.computeSize = () => [0, -4];
             }
+            // widget 隐藏后 schema 仍会给每个 widget 输入自动建一个**可连线圆点**（类型显示 combo/number…，
+            // 悬停还弹 tooltip）→ 用户接错线的元凶。schema 的 socketless 在老前端不生效，这里直接删掉输入槽
+            // （从后往前删，避免索引位移）。真要接线的 model/clip/vae/audio_vae 不在名单里，不受影响。
+            const dropHiddenInputs = () => {
+                try {
+                    const _dropNames = new Set([...hiddenNames].filter((n) => n !== "mode"));
+                    for (let k = (self.inputs || []).length - 1; k >= 0; k--) {
+                        const inp = self.inputs[k];
+                        if (!inp) continue;
+                        const iname = String(inp.name || inp.widget?.name || "");
+                        if (!_dropNames.has(iname)) continue;
+                        try { self.removeInput(k); } catch (_) {}
+                    }
+                } catch (_) {}
+            };
+            dropHiddenInputs();
+            // 工作流加载时 configure 会把被删的输入槽按旧索引重建 → configure 之后（下一帧）再删一次
+            const _prevOnConfigure = self.onConfigure;
+            self.onConfigure = function () {
+                const _r = _prevOnConfigure?.apply(this, arguments);
+                setTimeout(dropHiddenInputs, 0);
+                return _r;
+            };
             // Nodes 2.0：上面是在 onNodeCreated 阶段改的可见性，仅改 type/hidden/options.hidden 不会让 DOM 立刻重渲染
             // （实测：触发 node:slot-label:changed 内部事件即可刷新节点数据）
             try { if (Array.isArray(self.widgets)) self.widgets = self.widgets.slice(); } catch (_) {}

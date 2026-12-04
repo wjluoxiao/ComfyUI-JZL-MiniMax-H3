@@ -4308,6 +4308,7 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
                          "硬件占用不叠加。"),
             inputs=[
                 io.Combo.Input("run_mode", options=RUN_MODE_EMOJI,
+                    socketless=True,
                     default=RUN_MODE_EMOJI[0], display_name="生成模式",
                     tooltip="已取消切换：恒为「🤖 全自动生成」（提示词生成 → 增强 → 编码 → 采样 → 解码 → 落盘，一次性完成）。"
                             "此控件仅为旧工作流/旧配置兼容保留，界面不再显示，填任何值都会被忽略。"),
@@ -4315,23 +4316,31 @@ class JZL_MiniMaxAssetManagerShortDramaCreator(io.ComfyNode):
                     multiline=False, socketless=True,
                     tooltip="只读显示：当前画幅/MP/时长/段数计算出的分辨率、每段帧数、段数、总帧数、总时长（对齐倍数固定 32）"),
                 io.Combo.Input("aspect_ratio", options=ASPECT_RATIO_OPTIONS, default="16:9 (Widescreen)",
+                    socketless=True,
                     display_name="画幅比例", tooltip="画幅比例（分辨率按 MP×1024² 公式自动计算，对齐倍数固定 32）"),
                 io.Float.Input("megapixels", display_name="百万像素（MP）", default=0.4, min=0.1, max=3.6, step=0.1,
+                    socketless=True,
                     tooltip="总像素数（MP），画幅×MP 决定分辨率"),
                 io.Combo.Input("duration", options=list(SEGMENT_DURATION_CHOICES), default=SEGMENT_DURATION_DEFAULT,
+                    socketless=True,
                     display_name="每段视频时长", tooltip="每段视频时长（秒）：固定 4~20 秒 或 区间。等同「剧本与镜头处理器」的每段视频时长"),
                 io.Float.Input("scale_factor", display_name="参考数值放大", default=1.0, min=1.0, max=5.0, step=0.1,
+                    socketless=True,
                     tooltip="参考图放大系数"),
                 io.Float.Input("upscale_scale", display_name="二采latent放大", default=1.0, min=1.0, max=4.0, step=0.1,
+                    socketless=True,
                     tooltip="二采（Ref2va）放大倍数。二采结果只用于解码落盘"),
                 io.Int.Input("video_count", default=0, min=0, max=SEGMENT_COUNT_MAX, step=1,
+                    socketless=True,
                     display_name="生成视频数量",
                     tooltip="参数：0 = LLM 按剧情时间线长度，自动计算需要生成多少段视频。\n"
                             "参数：1~60 = 设置固定生成数量，最多支持一次生成60段视频！\n"
                             "🪄 穿透生成模式下忽略此设定：一律按提示词实际 [SHOT_START] 段数生成"),
                 io.Combo.Input("story_style", options=story_styles, default=story_styles[0],
+                    socketless=True,
                     display_name="故事风格", tooltip="故事风格（剧本处理器按此风格拆解与润色）"),
                 io.String.Input("story_name", display_name="视频保存目录", default=DEFAULT_SAVE_DIR,
+                    socketless=True,
                     tooltip="视频保存目录（写法：文件夹/视频名称）。例：视频/MiniMax短剧 → "
                             "落盘到 output/视频/MiniMax短剧/，文件名以 MiniMax短剧 开头；"
                             "在「🎬 生成视频管理」面板里修改"),
