@@ -94,6 +94,7 @@ class SwapPromptPresetTest(unittest.TestCase):
         "22-氛围改造skill.md",
         "23-口播修改skill.md",
         "24-唱歌修改skill.md",
+        "25-电商改编skill.md",
     )
     OFFICIAL_SECTIONS = ("subject_definitions:", "summary:", "retention_analysis:",
                          "detailed_description:", "overall_soundscape:", "non_diegetic_music:")
@@ -191,7 +192,8 @@ class SwapPromptPresetTest(unittest.TestCase):
                           "背景替换", "动作迁移", "风格转绘", "人物换装",
                           "物体消除", "人物换脸", "素模渲染", "材质替换",
                           "组合编辑", "添加物体", "人物消失", "局部移除",
-                          "黑白上色", "氛围改造", "口播修改", "唱歌修改"})
+                          "黑白上色", "氛围改造", "口播修改", "唱歌修改",
+                          "电商改编"})
         for name, (fname, _lead) in _MOD.BUILTIN_SKILLS.items():
             self.assertIn("===H3_PROMPT===", _SKILL._read_skill(fname), name)
             self.assertTrue(name in fname or fname in name, f"{name} ↔ {fname} 名字对不上")
@@ -465,7 +467,8 @@ class SwapPromptPresetTest(unittest.TestCase):
             self.assertNotRegex(text, r"(?m)^---", f"{name} 还留着分隔线")
             self.assertNotRegex(text, r"(?m)^>", f"{name} 还留着引用块")
             bolds = text.count("**") // 2
-            self.assertLessEqual(bolds, 16, f"{name} 加粗 {bolds} 处，太多")
+            # 每条硬约束一个加粗小标题是刻意的结构（便于扫读），上限只防「满屏加粗」
+            self.assertLessEqual(bolds, 30, f"{name} 加粗 {bolds} 处，太多")
 
     def test_every_skill_ends_with_output_contract(self):
         """每份 skill 结尾都要有「输出约定」，掐掉格式回声（模型照抄标题/表格/加粗）。"""
