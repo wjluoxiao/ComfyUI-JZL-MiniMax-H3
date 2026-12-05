@@ -38,6 +38,50 @@
 
 ## 2. 闭源线的三段式骨架（**永远按这个顺序写**）
 
+> ⚠️ **先分清"哪个闭源入口"**：这段【参考素材说明 / 核心创意 / 画面过程描述 / 整体要求补充】
+> 是 **Hub / 海螺 App 这类对话式产品**的中文口径；
+> **官方 API 直调模型**用的是**字段骨架**（见 2.0 的 ①②），不是这四段。
+> 写错入口 = 整份 skill 教错格式。
+
+### 2.0 先记两条硬事实（写错就是 spec error）
+
+**① 正文主字段名随模式变**（很多人在这里写错）：
+
+| 模式 | 正文主字段 | 其余字段 |
+|---|---|---|
+| base（T2VA / I2VA / FL2VA / L2VA） | **`integrated_multimodal_description:`** | `overall_soundscape:` / `non_diegetic_music:`，`subject_definitions:` 放在三字段上方 |
+| Ref2VA（全能参考） | `detailed_description:` | `subject_definitions` / `summary` / `retention_analysis` / `overall_soundscape` / `non_diegetic_music` |
+
+> 在 base 模式提示里写 `detailed_description:` 是错误写法；字段名全是**纯文本 + 冒号**，
+> 不许加 markdown 加粗（星号会被送进编码器，导致解析错误）。
+
+**② 帧模式首行必须是对齐指令，逐字照抄 + 一个空行**（T2VA 没有这行）：
+
+```
+I2VA:
+For the target video, at 0.00 seconds into the target video, <Picture 1> (from
+[Shot 1]) is fully referenced.
+
+FL2VA:
+How the reference pictures align with the target video — Picture 1 (from Shot 1)
+aligns with the 0.00-second mark of the target video; Picture 2 (from Shot N)
+aligns with the S.SS-second mark of the target video.
+
+L2VA:
+How the reference pictures align with the target video — <Picture 1> (from
+[Shot N]) aligns with the S.SS-second mark of the target video.
+```
+
+`N` = 最后一个镜头的实际序号；`S.SS` = 有效时长两位小数（8.00 / 10.00 / 12.50）。
+禁止改写、禁止放到别的位置、禁止省掉对齐行后面的空行。
+
+**③ 两套合法时间戳方言**（同一份提示词里只能选一套）：
+
+- **官方方言（主）**：`[Shot 1]` 不带时间戳；后续 `[Shot 2] At 00:03.500, the camera cuts to…`，
+  切点严格递增，切词用 "the camera cuts to / the shot cuts to / the shot transitions to"。
+- **house 方言（旧写法，仍合法）**：`[0s-2.3s]`、`[2.3s-5.1s]` 这种不规则小数区间 + 每镜前 `HARD CUT TO`。
+- 两套都要求：每镜是不同机位、切镜必须引入新信息（主体/空间/状态/视角/时间）。
+
 ```
 【参考素材说明】   ← 没有素材就整段跳过
 【核心创意】       ← 一句话锁定全片
@@ -90,12 +134,30 @@
 
 ---
 
-## 4. 从开源实战借来的三条（闭源同样有效，务必写进 skill）
+## 4. 从开源实战借来的防崩坏铁律（闭源同样有效，务必写进 skill）
 
 1. **动作闭环**：起势 → 线路 → 接触点 → 受力形变 → 位移/状态改变 → 环境反应。
 2. **副运动**：每次明显动作带 1 处附属物动（衣摆/发丝/烟尘/水花）；静止镜保留 1 处微动。
 3. **事实密度分级**：动作段 ≥2 个可拍事实/秒；文戏/留白段 0.5~1 个/秒。
    → **不要一刀切**：写死"每秒≥2"会让慢节奏镜抽搐。
+4. **身体左右与镜头左右分离**：肢体用角色自身坐标（`他的左手`），构图用画面坐标（`画面左侧`）；
+   侧拍/3-4 视角下可见动作优先给近镜头侧的手（防长第三只手）。
+5. **物理状态持久化**：脱落物必须交代落点；汗渍、水湿、伤痕、破损一旦出现即跨镜延续，不自动重置。
+6. **画外角色隔离 + 前景遮挡 ≤40%**：单人镜不点名画外角色（改"看向/倾听画外"）；
+   双人镜前景角色背影占画面高度不超过 40%，不挡死核心动作。
+7. **静态机位五参数锁**：需要真固定机位（尤其 8~10 秒长镜）时，锁住「机位距离、主体比例、画框构图、背景位置、主体位置」。
+8. **Hand Assignment Lock（base / 帧模式专用）**：每镜出现手就写
+   `[LEFT HAND: 动词] [RIGHT HAND: 动词]`（多人镜写 `[LEFT HAND of <Subject 1>: …]`）；
+   动词用 grips / strokes / pinches / presses / swings 这类**可拍到的动作**，
+   禁 remains / stays / keeps / holds position（静态词会让画面僵住）。
+9. **正向替代禁令**：H3 没有独立负向通道，写"不要 X"反而会激活 X；
+   改写成期望的正向状态（"不要文字"→"招牌为空白"；"不要推近"→"主体在画框内大小恒定"）。
+10. **允许使用官方景别/运镜词**：close-up / medium shot / pan / zoom / static shot 都是官方术语；
+    要禁的是"只有形容词、没有类型/幅度/速度"的模糊写法。
+
+> 声音两条：`overall_soundscape` 只放环境声 + 物理声 + 非语言人声（5~7 个细节），
+> **不许混入台词、歌唱、配乐**；`non_diegetic_music` 若写配乐就写乐器 / 速度 / 节奏 / 动态变化，
+> **`N/A` 只是默认选择，不是铁律**（需要真实配乐时大方地写）。
 
 ---
 
@@ -114,18 +176,22 @@
 
 ---
 
-## 6. 交付自检（10 条）
+## 6. 交付自检（14 条）
 
 1. [ ] 明确写了这是**闭源线**（用 `@图片N`，允许首尾帧），没有混入 `<Picture N>` / 六字段
-2. [ ] 三段式顺序正确，素材说明段在无素材时说明"整段跳过"
-3. [ ] 核心创意含主体/地点/事件/风格
-4. [ ] 台词有 4~5 字/秒 的时长约束
-5. [ ] 跨 shot 台词写明"接着说"
-6. [ ] 画面文字要求写出原文
-7. [ ] 不要 BGM 时给了 `non_diegetic_music: N/A` 写法
-8. [ ] 动作闭环 / 副运动 / 密度分级三件齐备（不写一刀切）
-9. [ ] 禁止项 ≤5 条，且可验证
-10. [ ] 按 Q3 的字数档交付（本地执行 ≤2,500 字；API ≤6,000 字）
+2. [ ] **字段名用对**：base 模式写 `integrated_multimodal_description`，Ref2VA 才写 `detailed_description`
+3. [ ] 帧模式（I2VA/FL2VA/L2VA）首行是**对齐指令逐字原文** + 一个空行；T2VA 没有这行
+4. [ ] 时间戳只用了一套方言，且 `[Shot 1]` 不带时间戳
+5. [ ] 三段式顺序正确，素材说明段在无素材时说明"整段跳过"
+6. [ ] 核心创意含主体/地点/事件/风格
+7. [ ] 台词有 4~5 字/秒 的时长约束；无台词在镜角色写了静默约束
+8. [ ] 跨 shot 台词写明"接着说"
+9. [ ] 画面文字要求写出原文
+10. [ ] `non_diegetic_music`：无配乐给 `N/A`；有配乐则写了乐器/速度/动态
+11. [ ] 动作闭环 / 副运动 / 密度分级 / 左右分离 / 状态持久化 / 画外隔离 齐备（不写一刀切）
+12. [ ] 出现手部特写时用了 Hand Assignment Lock（base/帧模式）
+13. [ ] 禁止项 ≤5 条，且尽量转成正向状态、可验证
+14. [ ] 按 Q3 的字数档交付（本地执行 ≤2,500 字；API ≤6,000 字）
 
 ---
 
