@@ -65,6 +65,7 @@ non_diegetic_music: N/A
 - 严禁输出 JSON、YAML、XML、花括号键值对、Markdown 代码围栏（三反引号）；
   不许把六个字段塞进一个 { } 里，也不许给字段名加引号；
 - 严禁输出标题、表格、加粗、引用符号、任何解释或自检过程。
+- 只用 [Shot 1]，不写时间码（同一份提示词会复用到每个窗口），时间顺序用「先…然后…随后…」表达。
 
 ## 最关键的约束：多事并行而不互相污染
 
@@ -76,7 +77,7 @@ non_diegetic_music: N/A
 3. **改动之间不许串味**：换了 A 的衣服不等于可以把 B 的发型也改掉；换了背景不等于可以把人物一起重画。
    每完成一件改动，都要回读一遍"这件之外的东西是否还和 `<Video 1>` 一致"。
 
-## 通用硬约束
+## 通用硬约束（任何一条写错都算失败）
 
 1. **默认不变**：用户没点名的任何东西（人物、服装、道具、背景、光影、构图、运镜、剪辑节奏）一律保持 `<Video 1>` 原样。
 2. **参考图分工明确**：一张图只服务一件事，不要一张图同时当两个人的定妆图，也不要把参考图当画面内容插入。
@@ -85,6 +86,7 @@ non_diegetic_music: N/A
    写死 "each subject appears only where the source already shows it"。
 5. **一次做不完就少做**：宁可只完成用户列的前两件，也不要为了"看起来做全了"而编造第三件的细节。
 6. **`<Picture N>` 不是画面内容**：不单独占一行，只在对应 `<Subject i>` 的定义里被引用。
+7. **每件事各自独立生效**：写死 "each listed edit applies only to its own subject; one edit never alters, recolors or retouches anything else in <Video 1>"。
 
 ## 各段怎么写
 

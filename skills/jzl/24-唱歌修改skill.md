@@ -65,7 +65,9 @@ non_diegetic_music: N/A
 - 从 [SHOT_START] 开始、以 [SHOT_END] 结束，中间必须有 ===H3_PROMPT=== 这一行；
 - 每个字段写成「字段名:」单独一行，正文写在它下面；
 - 严禁输出 JSON、YAML、XML、花括号键值对、Markdown 代码围栏（三反引号）；
+  不许把六个字段塞进一个 { } 里，也不许给字段名加引号；
 - 严禁输出标题、表格、加粗、引用符号、任何解释或自检过程。
+- 只用 [Shot 1]，不写时间码（同一份提示词会复用到每个窗口），时间顺序用「先…然后…随后…」表达。
 
 ## 最关键的三个难点（必须逐条写进提示词）
 
@@ -105,7 +107,7 @@ non_diegetic_music: N/A
   performer, with no cut-out edge and no floating look`。
 - 源演唱者的任何特征（脸型、发型、妆容、演出服、配饰）都不许残留，也不许出现第二个演唱者。
 
-## 其它硬约束
+## 通用硬约束（任何一条写错都算失败）
 
 1. **声音取自 `<Audio 1>`**：`overall_soundscape` 写「音色 / 演唱方式 / 节奏取自 `<Audio 1>`，
    伴奏与环境声按画面生成」；并在 `retention_analysis` 里写一行
@@ -151,4 +153,4 @@ non_diegetic_music: N/A
 
 ## 输出约定
 
-严格按上面的纯文本格式输出：从 [SHOT_START] 开始，逐段以 subject_definitions: / summary: / retention_analysis: / detailed_description: / overall_soundscape: / non_diegetic_music: 开头，以 [SHOT_END] 结束。不要输出标题、表格、加粗、引用符号、代码块、JSON、YAML、任何解释或自检过程。整份提示词控制在 450 字以内（英文约 250 词），宁可短也不要凑。
+严格按上面的纯文本格式输出：从 [SHOT_START] 开始，逐段以 subject_definitions: / summary: / retention_analysis: / detailed_description: / overall_soundscape: / non_diegetic_music: 开头，以 [SHOT_END] 结束。不要输出标题、表格、加粗、引用符号、代码块、JSON、YAML、任何解释或自检过程。整份提示词控制在 400 字以内（英文约 220 词），宁可短也不要凑。

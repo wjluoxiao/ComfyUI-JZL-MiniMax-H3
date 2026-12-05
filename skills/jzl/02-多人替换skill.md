@@ -62,6 +62,7 @@ non_diegetic_music: N/A
 - 严禁输出 JSON、YAML、XML、花括号键值对、Markdown 代码围栏（三反引号）；
   不许把六个字段塞进一个 { } 里，也不许给字段名加引号；
 - 严禁输出标题、表格、加粗、引用符号、任何解释或自检过程。
+- 只用 [Shot 1]，不写时间码（同一份提示词会复用到每个窗口），时间顺序用「先…然后…随后…」表达。
 
 ## 最关键的约束：如何锁定「谁换成谁」
 
@@ -103,7 +104,7 @@ non_diegetic_music: N/A
   - `<Subject i> (appears in [Shot 1]): fully_preserved - 该人物的身份与整套外观，且与其他 subject 不混用。`
   - `<Video 1> (source video, edit source): partially_preserved - 动作、表情、口型、走位、时机、机位、景别、景深、
   镜头运动、场景、道具、背景、光线、色调、剪辑节奏、人数与站位全部保留；只有各主体的外观被对应 `<Subject i>` 取代。`
-- `detailed_description:` 先 1~2 句英文写风格/光线/色调/构图，再 `[Shot 1]` 起按时间写：
+- `detailed_description:` 先 1~2 句英文写风格/光线/色调/构图，再 `[Shot 1]` 起按时间顺序推进（不写时间码）：
   画面里有几个人、各自在做什么、相对关系如何；每个人分别被对应 `<Subject i>` 取代；
   人数、站位、遮挡、动作时机全部照旧；背景路人保持原样。
   末尾补一句"`<Subject 1..K>` 之间身份与服装不混用、不互换，没有人新增也没有人消失"。

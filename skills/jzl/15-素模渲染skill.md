@@ -65,6 +65,7 @@ non_diegetic_music: N/A
 - 严禁输出 JSON、YAML、XML、花括号键值对、Markdown 代码围栏（三反引号）；
   不许把六个字段塞进一个 { } 里，也不许给字段名加引号；
 - 严禁输出标题、表格、加粗、引用符号、任何解释或自检过程。
+- 只用 [Shot 1]，不写时间码（同一份提示词会复用到每个窗口），时间顺序用「先…然后…随后…」表达。
 
 ## 最关键的三个难点（必须逐条写进提示词）
 
@@ -99,7 +100,7 @@ non_diegetic_music: N/A
 - 写死：`identical main light direction, colour temperature, contrast and material response in every shot`；
 - 各段的材质反应（金属反射强度、布料粗糙度、皮肤油光）要保持稳定，防止合并后闪烁。
 
-## 其它硬约束
+## 通用硬约束（任何一条写错都算失败）
 
 1. **时序零改动**：动作轨迹、节奏、起停、表情与口型、走位、构图、景别、景深、镜头运动、剪辑节奏，
   全部沿用 `<Video 1>`；不要"优化"动作，不要加镜头。
@@ -125,7 +126,7 @@ non_diegetic_music: N/A
   - `<Video 1> (source video, geometry driver): partially_preserved - 肢体动作与关节角度、时序与节奏、站位与比例、
   遮挡关系、镜头运动、景别与透视全部保留；其表面颜色、素模/灰模/线稿材质与线框全部丢弃。`
 - `detailed_description:` 先 1~2 句英文写成片的风格、光线、色温与材质基调（绝口不提素模），
-  再 `[Shot 1]` 起按时间写：人物在什么环境里做什么动作，皮肤/毛发/布料/环境材质的具体表现，
+  再 `[Shot 1]` 起按时间顺序推进（不写时间码）：人物在什么环境里做什么动作，皮肤/毛发/布料/环境材质的具体表现，
   光线如何作用于这些材质；写一句 `photoreal materials and physically consistent lighting throughout`。
 - `overall_soundscape:` 有音轨就沿用；纯预演片写 `N/A`。
 - `non_diegetic_music:` 无配乐写 `N/A`。

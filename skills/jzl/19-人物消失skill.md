@@ -64,6 +64,7 @@ non_diegetic_music: N/A
 - 严禁输出 JSON、YAML、XML、花括号键值对、Markdown 代码围栏（三反引号）；
   不许把六个字段塞进一个 { } 里，也不许给字段名加引号；
 - 严禁输出标题、表格、加粗、引用符号、任何解释或自检过程。
+- 只用 [Shot 1]，不写时间码（同一份提示词会复用到每个窗口），时间顺序用「先…然后…随后…」表达。
 
 ## 最关键的约束：无痕抹除 + 遮挡重构
 
@@ -73,7 +74,7 @@ non_diegetic_music: N/A
 3. **其他一切零改动**：没被点名的人、道具、背景保持原样，边缘轮廓和阴影不许被啃掉。
    写死 "the edges, silhouettes and shadows of every kept subject stay intact"。
 
-## 通用硬约束
+## 通用硬约束（任何一条写错都算失败）
 
 1. **只删被点名的人**：用户没点名的人一个都不许动；分不清就只删用户描述得最具体的那个。
 2. **双向约束**：本段画面里本来就没有这个人 → 本段严格保持原样（写死 "if that person is not present in this shot, keep the shot exactly as <Video 1>"）。

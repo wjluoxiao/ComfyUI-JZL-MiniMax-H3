@@ -488,6 +488,20 @@ class SwapPromptPresetTest(unittest.TestCase):
             self.assertIn("一个词都不许补", text, name)
             self.assertIn("找不到依据", text, name)
 
+    def test_every_skill_forbids_timecodes(self):
+        """同一份提示词会复用到每个时间窗口 → 每份 skill 都必须禁写时间码，且不许鼓励「按时间写」。"""
+        for name in self.BUILTIN_FILES_9:
+            text = _SKILL._read_skill(name)
+            self.assertIn("不写时间码", text, name)
+            self.assertNotIn("按时间写", text, name)
+
+    def test_every_skill_uses_one_hard_constraint_heading(self):
+        """24 份 skill 的硬约束章节名必须一致（便于批量维护，也避免模型读到两套叫法）。"""
+        for name in self.BUILTIN_FILES_9:
+            text = _SKILL._read_skill(name)
+            self.assertEqual(text.count("## 通用硬约束（任何一条写错都算失败）"), 1, name)
+            self.assertNotIn("## 其它硬约束", text, name)
+
     def test_no_skill_orders_llm_to_enumerate_appearance(self):
         """禁止「写清脸型/发型/…」这种命令式列举（会逼 LLM 编造）。"""
         import re as _re

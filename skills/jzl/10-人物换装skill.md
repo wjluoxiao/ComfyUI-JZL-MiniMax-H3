@@ -63,6 +63,7 @@ non_diegetic_music: N/A
 - 严禁输出 JSON、YAML、XML、花括号键值对、Markdown 代码围栏（三反引号）；
   不许把六个字段塞进一个 { } 里，也不许给字段名加引号；
 - 严禁输出标题、表格、加粗、引用符号、任何解释或自检过程。
+- 只用 [Shot 1]，不写时间码（同一份提示词会复用到每个窗口），时间顺序用「先…然后…随后…」表达。
 
 ## 最关键的三个难点（必须逐条写进提示词）
 
@@ -90,7 +91,7 @@ non_diegetic_music: N/A
 - 人物在某段未出场时不许凭空生成：写一句英文锁，`the performer appears only where <Video 1> already shows
   one`；本段只有背影/手时，不要为了显摆新衣服而造出正脸或全身。
 
-## 其它硬约束
+## 通用硬约束（任何一条写错都算失败）
 
 1. **除衣物外一律不动**：背景、道具、光线方向与色温、色调、景深、构图、景别、镜头运动、剪辑节奏、
   画面里其他人（未被指定换装的）全部保持原样。
@@ -116,7 +117,7 @@ non_diegetic_music: N/A
   - `<Subject 2> … fully_preserved - 款式、版型、颜色、花纹分布、材质与织纹、领口与细节。`
   - `<Video 1> … partially_preserved - 背景、道具、光位与色温、色调、景深、构图、景别、运镜、剪辑节奏、
   其他人物全部保留；只有指定衣物被替换。`
-- `detailed_description:` 先 1~2 句英文写光线与色彩基调，再 `[Shot 1]` 起按时间写：人物做同一套动作，
+- `detailed_description:` 先 1~2 句英文写光线与色彩基调，再 `[Shot 1]` 起按时间顺序推进（不写时间码）：人物做同一套动作，
   新衣服随动作产生褶皱与摆动，遮挡关系不变；明确写 `face, hair and body unchanged, only the garment differs`。
 - `overall_soundscape:` 保留 `<Video 1>` 的环境声、动作声与对白。
 - `non_diegetic_music:` 无配乐写 `N/A`。

@@ -66,6 +66,7 @@ non_diegetic_music: N/A
 - 严禁输出 JSON、YAML、XML、花括号键值对、Markdown 代码围栏（三反引号）；
   不许把六个字段塞进一个 { } 里，也不许给字段名加引号；
 - 严禁输出标题、表格、加粗、引用符号、任何解释或自检过程。
+- 只用 [Shot 1]，不写时间码（同一份提示词会复用到每个窗口），时间顺序用「先…然后…随后…」表达。
 
 ## 最关键的三个难点（必须逐条写进提示词）
 
@@ -99,7 +100,7 @@ non_diegetic_music: N/A
   其他主体的数量与动作；写死 `nothing else in the frame changes`；
 - 各分段补全出的背景材质、色调与清晰度必须一致，防止合并后背景跳变（写进 `subject_definitions`）。
 
-## 其它硬约束
+## 通用硬约束（任何一条写错都算失败）
 
 1. **绝不新增任何东西**：不留修复痕迹、不凭空补人、不补物件；`no invented objects, no invented people`。
   本段画面里没有的核心主体也不许凭空生成 —— 写一句英文锁：
@@ -123,7 +124,7 @@ non_diegetic_music: N/A
   - `<Subject 1> … fully_preserved - 背景材质、纹理、透视、光位与色温，补全区与周围同等清晰。`
   - `<Video 1> … partially_preserved - 所有核心主体的外观/动作/表情/口型、主要道具、构图、景别、景深、
   运镜、剪辑节奏全部保留；只有被点名的干扰元素及其阴影/反光被移除，空缺由周围真实材质补齐。`
-- `detailed_description:` 先 1~2 句英文写光线与色调，再 `[Shot 1]` 起按时间写：镜头里有哪些主体在做什么；
+- `detailed_description:` 先 1~2 句英文写光线与色调，再 `[Shot 1]` 起按时间顺序推进（不写时间码）：镜头里有哪些主体在做什么；
   说明指定干扰物在该镜头中已被抹除、原位置由什么材质以什么走向延续；强调无痕迹、无变形、无滑动。
 - `overall_soundscape:` 保留 `<Video 1>` 的环境声、动作声与对白。
 - `non_diegetic_music:` 无配乐写 `N/A`。
