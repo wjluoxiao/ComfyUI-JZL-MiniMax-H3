@@ -325,12 +325,12 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
                        'mkSrc("主界面文本", "使用主界面文本")',
                        'mkSrc("内置skill", "内置skill 生成")',
                        'mkSrc("定义skill", "自定义skill 生成")',
-                       'makeSectionTitle("镜头参数预设")',
+                       'makeSectionTitle("其他参数预设")',
                        'try { renderPreferenceSettingsPanel(c, s); } catch (_) {}'):
             self.assertIn(needle, panel, needle)
         # 「故事扩写设置」已整体删除
         self.assertNotIn('makeSectionTitle("故事扩写设置")', panel)
-        # 镜头参数预设始终展开（不是 <details> 折叠）
+        # 其他参数预设始终展开（不是 <details> 折叠）
         self.assertNotIn("createElement(\"details\")", panel)
         # 提示词增强已删除
         self.assertNotIn('makeSectionTitle("提示词增强")', panel)
@@ -344,18 +344,19 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         self.assertNotIn("jzlChoiceChip", vp)
 
     def test_preference_settings_use_dropdowns(self):
-        """镜头参数预设：每个分类是一行「分类名 + 下拉菜单」。"""
+        """其他参数预设：8 个分类各一行「分类名 + 下拉菜单」+ 自定义镜头语言多行输入。"""
         js = _read(JS_FILE)
         pref = js[js.index("function renderPreferenceSettingsPanel"):]
         pref = pref[:pref.index("\n}\n")]
         self.assertNotIn("bigBoxGrid(", pref)
         self.assertIn('field(label, selectControl(options, cur, v => { p[key] = v; }))', pref)
-        # 8 个分类里删掉「创作要求 / 详细描述字数 / 自定义镜头语言」，只剩 5 个
+        # 六组镜头参数 + 创作要求 + 详细描述字数
         for key in ("shot_size", "angle_view", "camera_move", "cut_rhythm",
-                    "transition", "music_style"):
+                    "transition", "music_style", "creative_req", "detail_length"):
             self.assertIn(f'"{key}"', pref, key)
-        for gone in ("creative_req", "detail_length", "自定义镜头语言", "创作要求", "详细描述字数"):
-            self.assertNotIn(gone, pref, gone)
+        # 自定义镜头语言走多行输入框（textarea），写回 p.custom
+        self.assertIn('el("textarea"', pref)
+        self.assertIn("p.custom = ta.value.trim();", pref)
 
     def test_skill_picker_replicates_video_edit_ui(self):
         """提示词来源的 skill 选择器：下拉 + 📋复制skill内容 + 🔄刷新 + 📥导入Skill文件 + 说明/文档路径。"""
@@ -412,7 +413,7 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
             self.assertNotIn(gone, lp, gone)
 
     def test_text_output_toggle_and_preview_panel(self):
-        """「文本输出 / 仅提示词生成」勾选项 + 「预览提示词」在 📝 提示词预设（镜头参数预设之前）。"""
+        """「文本输出 / 仅提示词生成」勾选项 + 「预览提示词」在 📝 提示词预设（其他参数预设之前）。"""
         js = _read(JS_FILE)
         pres = js[js.index("function renderPromptPresetPanel"):]
         pres = pres[:pres.index("\nfunction ")]
@@ -459,9 +460,9 @@ class GenModeAndPromptPresetTest(unittest.TestCase):
         js = _read(JS_FILE)
         pres = js[js.index("function renderPromptPresetPanel"):]
         pres = pres[:pres.index("\nfunction ")]
-        # 顺序：文本输出 → 预览提示词 → 镜头参数预设
+        # 顺序：文本输出 → 预览提示词 → 其他参数预设
         order = ['makeSectionTitle("文本输出")',
-                 'makeSectionTitle("预览提示词")', 'makeSectionTitle("镜头参数预设")']
+                 'makeSectionTitle("预览提示词")', 'makeSectionTitle("其他参数预设")']
         idx = [pres.index(x) for x in order]
         self.assertEqual(idx, sorted(idx), idx)
         # 旧的「测试大语言模型」名称与固定测试文案已移除

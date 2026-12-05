@@ -257,7 +257,7 @@ const PANELS = {
     assets: { label: "📁 参考素材管理" },
     prompt: { label: "🤖 大语言模型配置" },
     preference: { label: "🎛️ 采样解码设置" },
-    preference_settings: { label: "🎯 镜头参数预设" },
+    preference_settings: { label: "🎯 其他参数预设" },
     prompt_elements: { label: "➕ 常用提示词元素" },
     align: { label: "🎯 参考元素切换" },
     save_settings: { label: "💾 视频保存设置" },
@@ -274,7 +274,7 @@ const PANEL_BUTTONS = [
     { widget: "btn_pref", label: "🎛️ 采样解码设置", panel: "preference" },
     { widget: "btn_save", label: "💾 视频保存设置", panel: "save_settings" },
     { widget: "btn_elements", label: "➕ 常用提示词元素", panel: "prompt_elements" },
-    { widget: "btn_preference", label: "🎯 镜头参数预设", panel: "preference_settings" },
+    { widget: "btn_preference", label: "🎯 其他参数预设", panel: "preference_settings" },
     { widget: "btn_align", label: "🎯 参考元素切换", panel: "align" },
     { widget: "btn_help", label: "📝 节点使用说明", panel: "help" },
 ];
@@ -3554,15 +3554,26 @@ function renderPreferenceSettingsPanel(c, s) {
         ["✂️ 切镜节奏", "cut_rhythm", OPTIONS.cutRhythm],
         ["🔀 转场偏好", "transition", OPTIONS.transition],
         ["🎵 音乐风格", "music_style", OPTIONS.music],
+        ["💡 创作要求", "creative_req", OPTIONS.creativeReq],
+        ["📏 详细描述字数", "detail_length", OPTIONS.detailLength],
     ];
     for (const [label, key, opts] of rows) {
         const cur = String(p[key] ?? opts[0]);
         const options = opts.includes(cur) ? opts : [cur, ...opts];
         c.append(field(label, selectControl(options, cur, v => { p[key] = v; })));
     }
+    // 自定义镜头语言：多行原文，后端 _build_preference 会作为「自定义」一行拼进偏好文本
+    const ta = el("textarea", "flex:1 1 0;min-width:0;resize:vertical;background:var(--comfy-input-bg,var(--jz-bg));"
+        + "color:var(--fg-color,var(--jz-text));border:1px solid var(--border-color,var(--jz-border));"
+        + "border-radius:4px;padding:6px;font-size:12px;line-height:1.6;");
+    ta.rows = 3;
+    ta.value = String(p.custom || "");
+    ta.placeholder = "选填。自由描述镜头要求，如：多用低角度仰拍、结尾慢动作定格、关键道具给特写…";
+    ta.addEventListener("change", () => { p.custom = ta.value.trim(); });
+    c.append(field("✍️ 自定义镜头语言", ta));
 }
 
-// ── 📝 提示词预设：提示词来源 / 故事扩写设置 / 镜头参数预设 ──
+// ── 📝 提示词预设：提示词来源 / 故事扩写设置 / 其他参数预设 ──
 function renderPromptPresetPanel(c, s, node, d) {
     renderAutoSave(c, s);
     const sk = s.skills || (s.skills = {});
@@ -3940,8 +3951,8 @@ function renderPromptPresetPanel(c, s, node, d) {
         pvState.style.color = "var(--descrip-text,var(--jz-text-dim))";
     });
 
-    // ── ③ 镜头参数预设（原「🎯 镜头参数预设」面板，收进这里；始终展开、不折叠）──
-    c.append(makeSectionTitle("镜头参数预设"));
+    // ── ③ 其他参数预设（原「🎯 镜头参数预设」面板，收进这里；始终展开、不折叠）──
+    c.append(makeSectionTitle("其他参数预设"));
     try { renderPreferenceSettingsPanel(c, s); } catch (_) {}
 }
 
@@ -4647,7 +4658,7 @@ const USAGE_FALLBACK_HTML = `
 <li>生成路径固定为<b>多参考（REF2VA）</b>：图片 = 身份参考、音频 = 音色/配乐参考（严格使用你上传的音频文件）；<b>不存在首尾帧 / 首帧（fl2va）路径</b>。视频未被引用时，视频与视频音轨端口自动关闭（避免音频误入音轨通道）</li>
 </ul>
 <h4 style="margin:10px 0 4px;color:var(--fg-color,var(--jz-text-strong));">四、界面按钮</h4>
-<p style="margin:4px 0;">🎛️ 运行参数设置 ｜ 🎨 视频参数设置 ｜ 📁 参考素材管理 ｜ 🤖 大语言模型配置 ｜ 🎛️ 采样解码设置 ｜ 🎬 生成视频管理 ｜ ➕ 常用提示词元素 ｜ 🎯 镜头参数预设 ｜ 🎯 参考元素切换 ｜ 📝 节点使用说明</p>
+<p style="margin:4px 0;">🎛️ 运行参数设置 ｜ 🎨 视频参数设置 ｜ 📁 参考素材管理 ｜ 🤖 大语言模型配置 ｜ 🎛️ 采样解码设置 ｜ 🎬 生成视频管理 ｜ ➕ 常用提示词元素 ｜ 🎯 其他参数预设 ｜ 🎯 参考元素切换 ｜ 📝 节点使用说明</p>
 <p style="margin:4px 0;color:var(--jz-text-dim);">「🎨 视频参数设置」「📝 提示词预设」为「🎬 短剧创作」专用：把画幅 / 像素 / 时长 / 段数、提示词来源与 skill、风格与保存目录收进面板，节点表面更清爽。</p>
 <ul style="padding-left:20px;margin:4px 0;">
 <li><b>保存模式</b>：分段保存（逐段输出接 VHS）/ 拼接保存（合并为一段再输出），仅影响下游 VHS</li>
