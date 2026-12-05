@@ -216,6 +216,33 @@ class SkillBoundaryTest(unittest.TestCase):
         for needle in ("### 4.0 视觉锚点表", "### 4.0b 状态账本", "### 4.2 H3 提示词"):
             self.assertIn(needle, rules, needle)
 
+    def test_style_density_is_graded_not_blanket(self):
+        """风格章不得出现一刀切「每秒 ≥2」：文戏/氛围/留白段必须允许 0.5~1 个/秒。
+
+        历史问题：悬疑(03)/温馨日常(04) 等慢节奏风格里也写「每秒 ≥2 个可拍到事实」，
+        与同文件「文戏段 0.5~1」互相打架 → 模型在留白镜里硬堆微动作，画面抽搐。
+        """
+        import glob
+        for path in sorted(glob.glob(os.path.join(_MODE_DIR, "*.md"))):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            if "## 二、" not in text:
+                continue  # 纯拆解版没有风格章
+            for line in text.splitlines():
+                if "每秒" in line and "≥2" in line and "可拍到" in line:
+                    self.assertTrue(
+                        ("0.5" in line) or ("分级" in line),
+                        f"{os.path.basename(path)} 出现一刀切密度规则：{line.strip()[:80]}")
+
+    def test_style_chapters_avoid_critical_overuse(self):
+        """风格章里不应再用全局饱和词 CRITICAL（强制层已有大量 CRITICAL，全喊等于没喊）。"""
+        import glob
+        for path in sorted(glob.glob(os.path.join(_MODE_DIR, "*.md"))):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("CRITICAL", text.split("## 二、")[-1] if "## 二、" in text else "",
+                             f"{os.path.basename(path)} 风格章仍含 CRITICAL")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -158,7 +158,9 @@ skills/jzl_creator/
 ## 五、注意事项
 
 - 内置 skill 的**文件名即显示名**（`mode/01-…`~`08-…`、`style/01-…07-…`），改名会改变下拉顺序，别乱改，否则会按"用户没选"回退到兜底文本；
+- `mode/*.md` 就是**唯一副本**，直接编辑即可（无需构建步骤）；
 - 改内置 `.md` 后重启 ComfyUI（或重新加载工作流）生效；
 - 英文译文放 `style/en/`（可选目录），文件名必须与中文文件**完全一致**才会被配对；
 - 「禁用风格」已退役：不套用任何侧重请用 `mode/01-提示词生成-不带风格.md`，旧工作流里的「禁用风格」会被当成"不注入风格层"处理；
 - 强制格式层（`sheding/h3_shot_rules.py`）故意不放进 skills 目录：它是产物合规的底线，不提供覆盖入口。
+- 写新 skill 前请先读 [docs/H3-SKILL-AUTHORING.md](../../docs/H3-SKILL-AUTHORING.md)（通用）与 [docs/SHORT-DRAMA-SKILL-AUTHORING.md](../../docs/SHORT-DRAMA-SKILL-AUTHORING.md)（本节点专用），它们说明了字数预算、注入位置与禁区。
