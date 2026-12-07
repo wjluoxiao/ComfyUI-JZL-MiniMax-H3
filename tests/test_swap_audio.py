@@ -199,15 +199,22 @@ class AudioIsolationTest(unittest.TestCase):
         # tokenize 期间必须屏蔽 \r 进度条（每窗口一条，云机上会撑满日志管道）
         self.assertIn("_log.no_cr_progress()", src)
 
-    def test_window_progress_is_tty_aware(self):
-        """非终端（云机/docker）不能用 tqdm 的 \r 进度条，要退化成逐窗口一行。"""
+    def test_window_progress_is_cr_single_line(self):
+        """采样进度必须是「一行 \r 原地刷新」的进度条，而不是每步一行日志。
+
+        云机/docker 下 stdout 不是 tty，tqdm 会退化成逐行追加、把日志刷满 —— 所以不用
+        tqdm 本体，自己拼一行交给 `_log.progress_line`（ComfyUI 的 LogInterceptor 会把
+        \r 开头的写入合并进上一条，控制台原地滚动、网页面板只留收尾那行）。
+        """
         import inspect
         from jzlswap import h3_windows
-        src = inspect.getsource(h3_windows._WindowProgress)
-        self.assertIn("_log.is_tty()", src)
-        self.assertIn("_LineBar", src)
-        self.assertIn("mininterval=2.0", src)
-        self.assertTrue(hasattr(h3_windows, "_LineBar"))
+        whole = inspect.getsource(h3_windows)
+        self.assertNotIn("from tqdm", whole)
+        self.assertIn("_log.progress_line", inspect.getsource(h3_windows._ProgressBar))
+        # 旧的「每步一行」日志必须彻底消失
+        prog = inspect.getsource(h3_windows._WindowProgress)
+        self.assertNotIn("tick_line", prog)
+        self.assertNotIn("_report_step", prog)
 
     def test_audio_input_types(self):
         import torch

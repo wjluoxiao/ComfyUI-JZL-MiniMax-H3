@@ -18,6 +18,7 @@
 """
 
 import math
+import time
 
 import torch
 
@@ -192,36 +193,71 @@ def plan_decode_chunks(total_frames, chunk_frames=1200, pad_groups=2):
     return out
 
 
-class _LineBar:
-    """非终端环境下的「假进度条」：每算完一个窗口打一行（含耗时），不做任何 `\r` 刷新。"""
+class _ProgressBar:
+    """tqdm 风格的单行进度条（`\\r` 原地刷新）：进度 1 格 = 1 次模型前向。
+
+    输出形如::
+
+        [JZL-人物替换]   100%|██████████| 6/6 [04:34<00:00, 45.7s/it]
+
+    不用 tqdm 本体：它只在真终端才原地刷新，非终端（云机 / docker / 日志转发）会改成
+    逐行追加 —— 一步刷几十行，比原来的「步 x/y」日志还乱。这里自己拼一行交给
+    `_log.progress_line`，任何环境都只有一行（见该函数的说明）。
+    """
+
+    WIDTH = 10
 
     def __init__(self, owner):
         self._o = owner
         # 与 tqdm 对齐的最小接口：total / n（测试与外部代码只读这两个字段）
-        self.total = owner.steps * owner.n_win
+        self.total = max(1, owner.steps * owner.n_win)
         self.n = 0
+        self._t0 = time.time()
+        self._padded = 0
 
     def update(self, n=1):
-        pass
+        self.n = min(self.total, self.n + max(0, int(n)))
+        self._draw()
 
     def set_postfix_str(self, text, refresh=True):
-        pass
+        if refresh:
+            self._draw()
 
     def write(self, text):
         _log.key(text)
 
     def close(self):
-        pass
+        self.n = self.total
+        self._draw(done=True)
 
-    def tick_line(self, window_index):
-        """一个窗口算完：打一行紧凑日志（步 x/y ｜ 段 i/n ｜ 累计耗时）。"""
-        o = self._o
-        used = 0.0
-        if o._step_t0 is not None:
-            import time as _t
-            used = _t.time() - o._step_t0
-        _log.key(f"[JZL-{o.tag}]   步 {o.step + 1}/{o.steps}｜段 {window_index}/{o.n_win}"
-                 f"｜累计 {o._fmt(sum(o.step_times) + used)}")
+    @staticmethod
+    def _interval(sec):
+        """秒 → tqdm 的 `MM:SS` / `H:MM:SS`。"""
+        sec = max(0, int(round(float(sec))))
+        m, s = divmod(sec, 60)
+        h, m = divmod(m, 60)
+        return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+    def _render(self):
+        total, n = self.total, self.n
+        frac = 0.0 if n <= 0 else min(1.0, n / float(total))
+        filled = int(round(frac * self.WIDTH))
+        bar = "█" * filled + " " * (self.WIDTH - filled)
+        elapsed = time.time() - self._t0
+        if n:
+            rate = elapsed / n                                   # 秒 / 次前向
+            eta, rate_s = self._interval(rate * (total - n)), f"{rate:5.1f}s/it"
+        else:
+            eta, rate_s = "?", "  ?it/s"
+        return (f"[JZL-{self._o.tag}]   {frac * 100:3.0f}%|{bar}| {n}/{total} "
+                f"[{self._interval(elapsed)}<{eta}, {rate_s}]")
+
+    def _draw(self, done=False):
+        text = self._render()
+        if not done and self._padded > len(text):
+            text += " " * (self._padded - len(text))     # 擦掉上一帧残留（原地刷新时）
+        self._padded = len(text.rstrip())
+        _log.progress_line(text, done=done)
 
 
 class _WindowProgress:
@@ -236,98 +272,32 @@ class _WindowProgress:
         self.steps = max(1, int(steps))
         self.n_win = max(1, int(n_win))
         self.done = 0
-        self.step = 0
-        self.step_times = []
-        self._step_t0 = None
-        # 只有「真终端 + 未关闭进度条 + 非安静模式」才用 tqdm 的 \r 进度条。
-        # 云机 / docker / 日志转发下 stdout 不是 tty：\r 刷新会被日志系统当成同一行的
-        # 无限追加（几十万字符的超长行）→ 面板卡死；字节数还可能撑满管道缓冲 → 写端阻塞。
-        # 那种环境下改成「每算完一个窗口打一行」，量少、可读、不阻塞。
-        self._use_bar = (not bool(disable)) and _log.is_tty() and not _log.quiet()
-        if self._use_bar:
-            from tqdm.auto import tqdm
-            self.bar = tqdm(total=self.steps * self.n_win, smoothing=1.0, mininterval=2.0,
-                            bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} "
-                                        "[{elapsed}<{remaining}, {rate_fmt}]")
-        else:
-            self.bar = _LineBar(self)
+        # 进度条只有一行（\r 原地刷新），开销可忽略，因此不再跟随 ComfyUI 的全局进度条开关：
+        # 关掉它只会让长采样变成几分钟一句日志都没有。
+        self.bar = _ProgressBar(self)
 
     def __iter__(self):
-        import time as _t
         for i in range(self.steps):
-            self.step = i
-            self._set_note(0)
-            t0 = _t.time()
-            self._step_t0 = t0
             yield i
             target = (i + 1) * self.n_win
             if self.done < target:                       # 兜底：窗口没 tick 满就补齐
                 self.bar.update(target - self.done)
                 self.done = target
-            self._report_step(i, _t.time() - t0)
-
-    @staticmethod
-    def _fmt(sec):
-        sec = float(sec)
-        if sec < 60:
-            return f"{sec:.1f} 秒"
-        m, s = divmod(int(round(sec)), 60)
-        if m < 60:
-            return f"{m} 分 {s} 秒"
-        h, m = divmod(m, 60)
-        return f"{h} 小时 {m} 分"
-
-    def _report_step(self, index, secs):
-        """每步结束打一行：本步耗时 + 每段耗时 + 已用 + 预计剩余。
-
-        采样是「每步把 N 段全算一遍」，所以这里按**步**报进度（绝不谎报「第 i/N 段采样完成」）；
-        段粒度的完成情况在日志的其它位置（逐段落盘）体现。
-        """
-        try:
-            self.step_times.append(float(secs))
-            left = self.steps - (index + 1)
-            avg = sum(self.step_times) / len(self.step_times)
-            eta = avg * left
-            tail = (f"｜已用 {self._fmt(sum(self.step_times))}"
-                    + (f"｜预计剩余 {self._fmt(eta)}" if left > 0 else "｜采样收尾"))
-            self.write(f"[JZL-{self.tag}]   第 {index + 1}/{self.steps} 步完成"
-                       f"｜本步 {self._fmt(secs)}（{self.n_win} 段 × {secs / self.n_win:.1f} 秒/段）"
-                       f"{tail}")
-        except Exception:
-            pass
-
-    def _set_note(self, window_index):
-        seg = f"段 {window_index}/{self.n_win}" if window_index else f"{self.n_win} 段并行"
-        try:
-            self.bar.set_postfix_str(f"步 {self.step + 1}/{self.steps}｜{seg}", refresh=False)
-        except Exception:
-            pass
 
     def tick(self, window_index):
         self.done += 1
-        self._set_note(window_index)
-        if self._use_bar:
-            self.bar.update(1)
-        else:
-            self.bar.tick_line(window_index + 1)
+        self.bar.update(1)
 
     def write(self, text):
-        try:
-            self.bar.write(text)
-        except Exception:
-            _log.key(text)
+        self.bar.write(text)
 
     def set_postfix_str(self, text, refresh=True):
-        try:
-            self.bar.set_postfix_str(text, refresh=refresh)
-        except Exception:
-            pass
+        self.bar.set_postfix_str(text, refresh=refresh)
 
     def close(self):
-        try:
-            self.bar.close()
-        except Exception:
-            pass
+        self.bar.close()
+
+
 
 
 def install_window_progress(guider):

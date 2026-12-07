@@ -66,6 +66,23 @@ def key(msg=""):
     log(msg)
 
 
+def progress_line(text, done=False):
+    """原地刷新的进度条整行（以 `\\r` 开头，`done=True` 时补换行收尾）。
+
+    为什么这样写是安全的：ComfyUI 的 ``LogInterceptor.write`` 会把「以 \\r 开头」的写入
+    合并进上一条日志（``logs.pop()`` 再 append），所以控制台里是原地滚动的进度条，
+    网页日志面板里也只有一行；不带 \\r 的普通日志完全不受影响。
+    单行长度固定（约 70 字符），不会出现「几十万字符的超长行撑死管道」。
+    """
+    with _LOCK:
+        try:
+            stream = sys.stdout
+            stream.write("\r" + ("" if text is None else str(text)) + ("\n" if done else ""))
+            stream.flush()
+        except Exception:
+            pass
+
+
 def info(msg=""):
     """诊断细节：默认不显示，只有 JZL_LOG_VERBOSE=1 时才打（保持控制台只留耗时与关键信息）。"""
     if not verbose():

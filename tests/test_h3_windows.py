@@ -110,6 +110,32 @@ class WindowProgressTest(unittest.TestCase):
         self.assertEqual(bar.done, 6)
         self.assertEqual(bar.bar.total, 6)
 
+    def test_bar_line_matches_tqdm_layout(self):
+        """收尾那一行必须是 tqdm 的样子：100%|██████████| 6/6 [04:34<00:00, 45.7s/it]。"""
+        bar = self.W._ProgressBar(self.W._WindowProgress(6, 1, tag="视频编辑"))
+        bar.n, bar._t0 = 6, bar._t0 - 274.0            # 6 步共 274 秒
+        line = bar._render()
+        self.assertRegex(
+            line,
+            r"^\[JZL-视频编辑\]\s+100%\|█{10}\| 6/6 \[04:34<00:00,\s+45\.7s/it\]$")
+
+    def test_bar_writes_are_single_line_cr(self):
+        """每次刷新只写「\r + 一行」，收尾补换行 —— 才不会把日志刷成无数行。"""
+        written = []
+        orig = self.W._log.progress_line
+        self.W._log.progress_line = lambda text, done=False: written.append((text, done))
+        try:
+            bar = self.W._WindowProgress(2, 1, tag="测试")
+            for _i in bar:
+                bar.tick(0)
+            bar.close()
+        finally:
+            self.W._log.progress_line = orig
+        self.assertTrue(all("\n" not in t for t, _d in written))
+        self.assertTrue(all(t.startswith("[JZL-测试]") for t, _d in written))
+        self.assertEqual(written[-1][1], True)          # 只有收尾那一帧补换行
+        self.assertIn("100%|██████████| 2/2", written[-1][0])
+
 
 if __name__ == "__main__":
     unittest.main()
