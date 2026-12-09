@@ -1286,17 +1286,18 @@ class _Heartbeat:
         return False
 
 
-def _plan_line(label, steps, n_win):
+def _plan_line(label, steps, n_win, tag=None):
     """一行采样计划。
 
     步数一律取**实际 sigmas 条数**（不是面板上的「步数」）：降噪 < 1 时两者本来就不一样，
     二采又常常用显式 sigmas —— 打印面板值会让人以为「设 3 步却跑了 8 步」。
     """
     steps, n_win = max(1, int(steps)), max(1, int(n_win))
+    tag = tag or TAG
     if n_win == 1:
-        _log.log(f"[JZL-{TAG}]   {label}计划：{steps} 步 × 1 个窗口 = {steps} 次模型前向")
+        _log.log(f"[JZL-{tag}]   {label}计划：{steps} 步 × 1 个窗口 = {steps} 次模型前向")
         return
-    _log.log(f"[JZL-{TAG}]   {label}计划：{steps} 步 × {n_win} 个窗口 = {steps * n_win} 次模型前向；"
+    _log.log(f"[JZL-{tag}]   {label}计划：{steps} 步 × {n_win} 个窗口 = {steps * n_win} 次模型前向；"
           f"进度条 {steps * n_win} 格（1 格 = 1 个窗口，每步按顺序算全部 {n_win} 个窗口）",
           )
 
@@ -1712,7 +1713,7 @@ def _decode_chunk(vae, audio_vae, samples, chunk, sample_decode=None, skip_audio
 
 
 def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
-                          sec_w, sec_h, gp, second_cfg, sample_decode, seed):
+                          sec_w, sec_h, gp, second_cfg, sample_decode, seed, tag=None):
     """二采：把整片 latent 放大 → 用同一套窗口再跑一次低噪采样。
 
     窗口的 token 位置只取决于帧数，所以画布放大后窗口计划完全复用，只需换一套
@@ -1724,6 +1725,7 @@ def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
 
     from comfy_extras.nodes_lt import LTXVConcatAVLatent
 
+    tag = tag or TAG
     video_latent, audio_latent = _split_av_latent(samples)
 
     if str(gp.get("second_mode") or "放大倍数") == "目标分辨率":
@@ -1738,7 +1740,7 @@ def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
         pw, ph = int(tv.shape[-1]) * 16, int(tv.shape[-2]) * 16
     except Exception:
         pw, ph = sec_w, sec_h
-    _log.info(f"[JZL-{TAG}]   二采放大：{os.path.basename(model_file or '内置模型')} "
+    _log.info(f"[JZL-{tag}]   二采放大：{os.path.basename(model_file or '内置模型')} "
           f"{sec_w}x{sec_h} → {pw}x{ph}｜{time.time() - _t:.1f} 秒")
     merged = LTXVConcatAVLatent.execute(up, audio_latent).args[0]
 
@@ -1754,31 +1756,31 @@ def _second_pass_windowed(model, samples, window_conds, windows, total_aligned,
         if len(vals) < 2:
             raise ValueError("自定义 Sigmas 无效（至少 2 个，末位通常为 0）")
         sampler = second_cfg.get("sampler") or "euler"
-        _log.info(f"[JZL-{TAG}]   二采：{sampler}｜自定义 sigmas {text}｜{pw}x{ph}")
-        _plan_line("二采", len(vals) - 1, len(windows))
+        _log.info(f"[JZL-{tag}]   二采：{sampler}｜自定义 sigmas {text}｜{pw}x{ph}")
+        _plan_line("二采", len(vals) - 1, len(windows), tag=tag)
         _t = time.time()
         out = _win.sample_windowed(model, cond, merged, seed,
                                    sampler_name=sampler, cfg=cfg,
                                    sigmas=_torch.FloatTensor(vals),
-                                   disable_pbar=not _bar_enabled(), tag=TAG)
+                                   disable_pbar=not _bar_enabled(), tag=tag)
     else:
         _steps2 = int(second_cfg.get("steps", 3) or 3)
         _den2 = float(second_cfg.get("denoise", 0.3) or 0.3)
         sig2, _sampler2 = _win.make_sigmas(
             model, second_cfg.get("sampler") or "euler",
             second_cfg.get("scheduler") or "simple", _steps2, _den2)
-        _log.log(f"[JZL-{TAG}]   二采：{_sampler2} {_steps2} 步｜"
+        _log.log(f"[JZL-{tag}]   二采：{_sampler2} {_steps2} 步｜"
               f"{second_cfg.get('scheduler') or 'simple'}｜"
               f"降噪 {_den2:.2f}｜{pw}x{ph}")
-        _plan_line("二采", max(1, int(sig2.numel()) - 1), len(windows))
+        _plan_line("二采", max(1, int(sig2.numel()) - 1), len(windows), tag=tag)
         _t = time.time()
         out = _win.sample_windowed(model, cond, merged, seed,
                                    steps=_steps2, cfg=cfg,
                                    sampler_name=_sampler2,
                                    scheduler=second_cfg.get("scheduler") or "simple",
                                    denoise=_den2, sigmas=sig2,
-                                   disable_pbar=not _bar_enabled(), tag=TAG)
-    _log.log(f"[JZL-{TAG}]   二采完成：{time.time() - _t:.1f} 秒")
+                                   disable_pbar=not _bar_enabled(), tag=tag)
+    _log.log(f"[JZL-{tag}]   二采完成：{time.time() - _t:.1f} 秒")
     return out
 
 

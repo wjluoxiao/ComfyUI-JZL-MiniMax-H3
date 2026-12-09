@@ -108,6 +108,9 @@ _JZL_IMPORT_GROUPS = (
         (".nodes_short_drama_creator", ("JZL_MiniMaxAssetManagerShortDramaCreator",)),
         (".nodes_character_swap", ("JZL_MiniMaxCharacterSwap", "JZL_MiniMaxVideoEdit")),
     )),
+    ("数字人/MV", False, (
+        (".nodes_digital_human", ("JZL_MiniMaxDigitalHuman",)),
+    )),
     ("音乐", False, (
         (".nodes_music", ("JZL_MiniMaxMusicCaption", "JZL_MiniMaxMusicCaptionDuet")),
         (".nodes_music_lyrics", ("JZL_MiniMaxMusicLyricsEditor",)),
@@ -287,6 +290,7 @@ _JZL_NODE_TABLE = (
     ("JZL_MiniMaxAssetManagerInfinite", "JZL - 🤖 MiniMax-H3无限时长"),
     ("JZL_MiniMaxCharacterSwap", "JZL - 🎭 MiniMax-H3人物替换"),
     ("JZL_MiniMaxVideoEdit", "JZL - 🎭 MiniMax-H3视频编辑"),
+    ("JZL_MiniMaxDigitalHuman", "JZL - 🧑‍🎤 MiniMax-H3 数字人（口播 / MV）"),
     ("JZL_MiniMaxAssetManagerShortDrama", "JZL - 🤖 MiniMax-H3短剧导演台"),
     ("JZL_MiniMaxAssetManagerShortDramaCreator", "JZL - 🤖 MiniMax-H3短剧创作"),
     ("JZL_MiniMaxAssetManagerMini", "JZL - 🤖 MiniMax-H3短剧导演台Mini"),
@@ -497,9 +501,66 @@ async def jzl_asset_full(request):
         return web.json_response({"error": f"原图加载失败：{exc}"}, status=500)
 
 
+@PromptServer.instance.routes.get("/jzl/audio_list")
+async def jzl_audio_list(request):
+    """input 目录里的音频文件列表（数字人节点的音频下拉用，上传后立刻能看到）。"""
+    try:
+        from .nodes_digital_human import list_input_audios
+        return web.json_response({"files": list_input_audios()})
+    except Exception as exc:
+        return web.json_response({"files": [], "error": str(exc)})
+
+
+@PromptServer.instance.routes.post("/jzl/audio_waveform")
+async def jzl_audio_waveform(request):
+    """音频波形峰值（供节点里的波形窗绘制）。
+
+    入参 JSON：{filename, num_peaks?}；返回 {peaks: [[max, min], ...], duration: 秒}。
+    解码走 ComfyUI 自带的 av 加载器（与 LoadAudio 同一条链路），不引入额外依赖。
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid json"}, status=400)
+    filename = str((data or {}).get("filename") or "").strip()
+    num_peaks = max(64, min(20000, int((data or {}).get("num_peaks") or 4000)))
+    if not filename or filename == "none":
+        return web.json_response({"peaks": [], "duration": 0})
+
+    def _work():
+        import torch
+        from comfy_extras.nodes_audio import load as _load_audio
+        import folder_paths as _fp
+        path = _fp.get_annotated_filepath(filename)
+        if not path or not os.path.isfile(path):
+            return {"peaks": [], "duration": 0}
+        wav, sr = _load_audio(path)
+        if wav.shape[0] > 1:
+            wav = wav.mean(dim=0, keepdim=True)
+        wav = wav.reshape(-1)
+        n = int(wav.numel())
+        duration = n / float(sr) if sr else 0.0
+        if n <= 0:
+            return {"peaks": [], "duration": 0}
+        # 每段取 min/max，前端画对称波形
+        step = max(1, n // num_peaks)
+        usable = (n // step) * step
+        if usable <= 0:
+            return {"peaks": [], "duration": duration}
+        w = wav[:usable].reshape(-1, step)
+        peaks = torch.stack([w.max(dim=1).values, w.min(dim=1).values], dim=1)
+        return {"peaks": peaks.tolist(), "duration": duration}
+
+    try:
+        import asyncio
+        result = await asyncio.get_event_loop().run_in_executor(None, _work)
+        return web.json_response(result)
+    except Exception as exc:
+        return web.json_response({"peaks": [], "duration": 0, "error": str(exc)}, status=500)
+
+
 @PromptServer.instance.routes.get("/jzl/audio_preview")
 async def jzl_audio_preview(request):
-    """音频资产试听：返回音频文件本体（支持 Range 请求，供 <audio> 播放/拖动）。"""
     path = (request.query.get("path") or "").strip()
     if not path:
         return web.json_response({"error": "缺少 path"}, status=400)

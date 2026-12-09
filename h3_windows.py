@@ -632,7 +632,10 @@ def sample_windowed(model, conditioning, latent, seed, steps=4, cfg=1.0, sampler
     noise = comfy.sample.prepare_noise(latent_image, int(seed), None)
     guider = make_guider(model, conditioning, cfg=cfg, negative=negative, tag=tag)
     sampler = comfy.samplers.sampler_object(sampler_name)
-    samples = guider.sample(noise, latent_image, sampler, sigmas, denoise_mask=None,
+    # 音频锁死：LATENT 里带 noise_mask 时原样传下去（nested mask 由 KSampler.sample 打包，
+    # 再由我们的 inner_sample 按窗口切开 → mask=0 的音频流每步都是原值，不重采样）
+    samples = guider.sample(noise, latent_image, sampler, sigmas,
+                            denoise_mask=latent.get("noise_mask"),
                             callback=None, disable_pbar=disable_pbar, seed=int(seed))
     return samples.to(device=comfy.model_management.intermediate_device(),
                       dtype=comfy.model_management.intermediate_dtype())

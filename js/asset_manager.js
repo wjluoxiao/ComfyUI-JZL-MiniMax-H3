@@ -59,6 +59,11 @@ function panelTitle(panelId, node) {
 const SETTINGS_HOOKS = new Map();
 export function registerSettingsHook(nodeType, hook) { if (nodeType && hook) SETTINGS_HOOKS.set(nodeType, hook); }
 const settingsHookOf = (node) => ((node && SETTINGS_HOOKS.get(node.type)) || null);
+
+// 💾 生成视频管理：节点专属的附加项（如数字人的「保存分段视频」勾选）
+// swap-like 节点在该面板里只有「分段输出 + 视频宫格」，这里留一个挂载点，避免各节点复制整块面板。
+const VIDEO_MANAGER_EXTRAS = new Map();
+export function registerVideoManagerExtra(nodeType, fn) { if (nodeType && fn) VIDEO_MANAGER_EXTRAS.set(nodeType, fn); }
 const VIEWER_NODE_TYPE = "JZL_MiniMaxVideoViewer";
 const SCRIPT_VIEWER_NODE_TYPE = "JZL_MiniMaxScriptViewer";
 
@@ -5720,6 +5725,12 @@ function renderVideoManagerPanel(c, node, settings, d) {
             + `  文件夹：output/${shown.dir ? shown.dir + "/" : ""}\n`
             + `  文件名：${shown.name}_2次生成分段1_00001.mp4\n`
             + "下方宫格直接列出这个保存目录里的视频（按文件名前缀匹配），改前缀后自动刷新。"));
+        // 节点专属附加项（数字人：「保存分段视频」）
+        const extra = VIDEO_MANAGER_EXTRAS.get(node?.type);
+        if (extra) {
+            try { extra(c, node, settings, d); }
+            catch (e) { console.error("[JZL] 视频管理附加项渲染失败", e); }
+        }
         // 🎭 人物替换 / 视频编辑：宫格 = 保存目录里的视频（最上级 = ComfyUI/output）
         refresh = renderOutputVideoBrowser(c, shown.dir, shown.name);
         return;

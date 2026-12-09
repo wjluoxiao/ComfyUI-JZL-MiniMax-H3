@@ -1,0 +1,1031 @@
+"""JZL MiniMax — 🧑‍🎤 数字人（口播 / 歌曲MV）
+
+音频驱动：音频 latent 用 ``noise_mask=0`` 锁死（模型只去噪视频），口型逐字对齐、成片直接
+用源音频混流。视频按「段」采样，每段内部再切重叠窗口、按斜坡权重混合 → 段内无剪辑点；
+段与段之间把上一段尾部 latent 钉进下一段第 0 帧（22 帧重叠后丢掉）→ 肉眼无接缝。
+
+为什么必须分段：模型训练区间约 124~362 帧（5~15 秒），一次跑更长会一路外推位置编码，
+越往后越糊、皮肤发油。
+
+参数与「人物替换 / 视频编辑」走同一套 ``manager_settings``：面板写什么、后端就读什么。
+"""
+
+import json
+import math
+import os
+import re
+import shutil
+import sys
+import time
+
+import folder_paths
+import torch
+
+from comfy_api.latest import io
+
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+except Exception:
+    pass
+
+from . import h3_windows as _win
+from . import jzl_logs as _log
+from .nodes import _resize, align_frame_count
+from .nodes_asset_manager import (
+    VIDEO_FPS,
+    _cleanup_vram,
+    _cond_from_parts,
+    _decode_av,
+    _empty_av_latent,
+    _encode_ref_to_video,
+    _next_counter,
+    _resolve_seed,
+    _safe_story_name,
+    _save_segment_mp4,
+    _split_av_latent,
+)
+from .nodes_character_swap import (
+    _cfg_bool,
+    _cfg_num,
+    _cfg_opt,
+    _second_pass_windowed,
+    _sigmas_from_text,
+)
+
+TAG = "数字人"
+DEFAULT_OUT_PREFIX = "视频/数字人"
+
+# 默认共用提示词：通用六段式，让模型用参考图里的人照着音轨唱歌 / 演讲。
+# 面板里的窗口会复用同一份提示词，所以不写镜头编号、不写时间码。
+DEFAULT_PROMPT = "\n".join([
+    "[SHOT_START]",
+    "",
+    "===H3_PROMPT===",
+    "subject_definitions:",
+    "<Subject 1> 是 <Picture 1> 中的人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰"
+    "全部以 <Picture 1> 为准；<Picture 1> 只是参考图，不作为画面内容出现。",
+    "本片只有 <Subject 1> 一个出镜人。",
+    "",
+    "summary:",
+    "[reference generation + audio driven] 参考图里的人担任演唱者 / 演讲者，对着镜头唱歌或演讲；"
+    "口型、换气、停顿与情绪起伏严格跟随输入的音频，外观与身高体型以 <Picture 1> 为准。",
+    "",
+    "retention_analysis:",
+    "<Picture 1>: fully_preserved —— 身份与外观（长相、发型、服装、配饰、配色）。",
+    "输入音频: fully_preserved —— 人声、语气、节奏、字句与总时长一字不改，口型严格跟着它走。",
+    "镜头与场景: attribute_transfer —— 机位、景别、景深、构图与灯光连续稳定，不新增镜头切换。",
+    "",
+    "detailed_description:",
+    "<Subject 1> 正面对着镜头表演：张嘴咬字、换气、口型开合与音频逐字对齐，嘴型幅度与音节长度匹配，"
+    "不做与音频无关的说话或念白；情绪随音频推进自然变化，乐句之间呼吸自然。"
+    "发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。"
+    "机位保持固定或轻微推近，不切换镜头、不加转场；背景稳定，不与人物抢视线。"
+    "灯光均匀、主体清晰，人脸不过曝、无光斑。"
+    "画面里只有 <Subject 1> 一个人，不出现第二个表演者，不出现弹幕、字幕、歌词文字与角标。",
+    "",
+    "[Shot 1] <Subject 1> 按音频内容演唱或演讲，口型与音频同步。",
+    "",
+    "overall_soundscape: 人声与伴奏一律沿用输入音频，不重新生成、不改速度、不改音调，不加额外音效。",
+    "",
+    "non_diegetic_music: N/A",
+    "[SHOT_END]",
+])
+
+MODE_LONG = "一镜到底"
+MODE_CUT = "分镜生成"
+
+ANCHOR_EVERY = "每窗口锚定参考图"
+ANCHOR_FIRST = "仅首帧锚定"
+ANCHOR_NONE = "不锚定"
+
+DECODE_CLEANUP_OPTIONS = ["卸载显存模型", "不做清理"]
+
+# 分段衔接：重叠帧（每段开头钉上一段尾部这么多帧，解码后丢掉）
+BATCH_OVERLAP = 22
+# 单段帧数上限：模型的训练区间是 124~362 帧
+BATCH_FRAMES_MAX = 362
+# 单段生成的帧数下限：再短就凑不出一个可混合的窗口
+SEG_FRAMES_MIN = 39
+# 「分段时长 / 重叠帧数」吸附到模型帧网格（5+17k）后的可选值
+SEG_SECONDS_MIN = SEG_FRAMES_MIN / 24.0
+SEG_SECONDS_MAX = BATCH_FRAMES_MAX / 24.0
+OVERLAP_CHOICES = (5, 22, 39, 56)
+# 参考素材上限（与 ComfyUI 自带的 MiniMax H3 参考编码一致）
+REF_IMAGE_MAX = 9
+REF_VIDEO_MAX = 3
+REF_AUDIO_MAX = 3
+
+# ── 节点配置默认值（与前端 dhDefaults() 的 gen_params / sample_decode 同构）──
+_DH_DEFAULTS = {
+    "gen_params": {
+        "mode": MODE_LONG,
+        "megapixels": 0.4,
+        # 分段时长（秒）：每段生成多少秒；内部会吸附到 5+17k 帧网格
+        "segment_seconds": 5.17,
+        # 默认分块数：分镜生成模式下至少切这么多段（整数，对齐 10 的倍数）
+        "default_blocks": 30,
+        # 重叠帧数：相邻窗口/相邻段的重叠帧（只能是 5 / 22 / 39 / 56）
+        "overlap_frames": BATCH_OVERLAP,
+        "anchor": ANCHOR_EVERY,
+        "anchor_ref": 1,
+        "audio_guide": True,
+        # 二采（放大后按同一套窗口再跑一次）
+        "upscale_scale": 2.0,
+        "second_mode": "放大倍数",
+        "second_width": 1280,
+        "second_height": 704,
+    },
+    # 💾 生成视频管理里的落盘选项（与前端 dhDefaults().save 同构）
+    "save": {
+        # 勾上 = 除了成片，额外把每段采样结果单独复制一份到 <保存目录>/<视频名称>_分段/
+        "segments": False,
+    },
+    "sample_decode": {
+        "sample_mode": "常规采样",
+        "sampler": "euler",
+        "scheduler": "simple",
+        "sigmas_mode": "custom",
+        "custom_sigmas": "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0",
+        "steps": 6,
+        "cfg": 1.0,
+        "denoise": 1.0,
+        "seed": 0,
+        "seed_mode": "randomize",
+        "decode_cleanup": "卸载显存模型",
+        "second": {
+            "enabled": False,
+            "sampler": "euler",
+            "scheduler": "simple",
+            "sigmas_mode": "custom",
+            "custom_sigmas": "0.909375, 0.725, 0.421875, 0.0000",
+            "steps": 3,
+            "denoise": 0.30,
+            "precision": "fp32",
+            "upscaler_model": "",
+            "device": "cuda",
+            "enable_chunking": True,
+            "tiling": "关闭",
+            "tiling_tiles": 2,
+            "tiling_overlap": 128,
+        },
+    },
+}
+
+
+def _fmt_secs(sec):
+    """秒 → 「49.6 秒」/「3 分 36 秒」，日志里更好读。"""
+    try:
+        sec = float(sec)
+    except Exception:
+        return "?"
+    if sec < 60:
+        return f"{sec:.1f} 秒"
+    m, s = divmod(int(round(sec)), 60)
+    if m < 60:
+        return f"{m} 分 {s} 秒"
+    h, m = divmod(m, 60)
+    return f"{h} 小时 {m} 分"
+
+
+def _parse_dh_settings(raw):
+    """manager_settings JSON → 规范化配置（缺键/脏值一律安全回退默认值）。"""
+    cfg = json.loads(json.dumps(_DH_DEFAULTS))
+    if isinstance(raw, str) and raw.strip():
+        try:
+            got = json.loads(raw)
+        except Exception:
+            _log.key(f"[JZL-{TAG}] ⚠️ 节点配置 JSON 解析失败 → 本次全部使用默认配置")
+            got = None
+        if isinstance(got, dict):
+            for grp in ("gen_params", "save", "sample_decode"):
+                src = got.get(grp)
+                if isinstance(src, dict):
+                    for k, v in src.items():
+                        if isinstance(v, dict) and isinstance(cfg[grp].get(k), dict):
+                            cfg[grp][k].update({kk: vv for kk, vv in v.items() if vv is not None})
+                        elif v is not None:
+                            cfg[grp][k] = v
+    gp, sd = cfg["gen_params"], cfg["sample_decode"]
+    sv = cfg.get("save") or {}
+    second = sd.get("second") or {}
+
+    cfg["save"] = {
+        # 💾「保存分段视频」：每段采样结果额外复制一份到 <保存目录>/<视频名称>_分段/
+        "segments": _cfg_bool(sv, "segments", False),
+    }
+
+    cfg["gen_params"] = {
+        "mode": _cfg_opt(gp, "mode", MODE_LONG, (MODE_LONG, MODE_CUT)),
+        "megapixels": _cfg_num(gp, "megapixels", 0.4, 0.1, 4.0),
+        "segment_seconds": _cfg_num(gp, "segment_seconds", 5.17,
+                                    SEG_SECONDS_MIN, SEG_SECONDS_MAX),
+        # 默认分块数：四舍五入到 10 的倍数，最少 10
+        "default_blocks": int(round(_cfg_num(gp, "default_blocks", 30, 10, 300) / 10.0)) * 10,
+        "overlap_frames": _snap_overlap(_cfg_num(gp, "overlap_frames", BATCH_OVERLAP,
+                                                 5, 56)),
+        "anchor": _cfg_opt(gp, "anchor", ANCHOR_EVERY, (ANCHOR_EVERY, ANCHOR_FIRST, ANCHOR_NONE)),
+        "anchor_ref": int(_cfg_num(gp, "anchor_ref", 1, 1, REF_IMAGE_MAX)),
+        "audio_guide": _cfg_bool(gp, "audio_guide", True),
+        "upscale_scale": _cfg_num(gp, "upscale_scale", 2.0, 1.0, 4.0),
+        "second_mode": _cfg_opt(gp, "second_mode", "放大倍数", ("目标分辨率", "放大倍数")),
+        "second_width": int(_cfg_num(gp, "second_width", 1280, 32, 4096)),
+        "second_height": int(_cfg_num(gp, "second_height", 704, 32, 4096)),
+    }
+    cfg["sample_decode"] = {
+        # 联合窗口采样与渐进分辨率不兼容 → 固定常规采样（与人物替换同一约束）
+        "sample_mode": "常规采样",
+        "sampler": str(sd.get("sampler") or "euler"),
+        "scheduler": str(sd.get("scheduler") or "simple"),
+        "sigmas_mode": _cfg_opt(sd, "sigmas_mode", "custom", ("scheduler", "custom")),
+        "custom_sigmas": str(sd.get("custom_sigmas")
+                             or "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"),
+        "steps": int(_cfg_num(sd, "steps", 6, 1, 200)),
+        "cfg": _cfg_num(sd, "cfg", 1.0, 0.0, 100.0),
+        "denoise": _cfg_num(sd, "denoise", 1.0, 0.0, 1.0),
+        "seed": sd.get("seed", 0),
+        "seed_mode": str(sd.get("seed_mode") or "randomize"),
+        "decode_cleanup": _cfg_opt(sd, "decode_cleanup", "卸载显存模型",
+                                   tuple(DECODE_CLEANUP_OPTIONS)),
+        "second": {
+            "enabled": _cfg_bool(second, "enabled", False),
+            "sampler": str(second.get("sampler") or "euler"),
+            "scheduler": str(second.get("scheduler") or "simple"),
+            "sigmas_mode": _cfg_opt(second, "sigmas_mode", "custom", ("scheduler", "custom")),
+            "custom_sigmas": str(second.get("custom_sigmas")
+                                 or "0.909375, 0.725, 0.421875, 0.0000"),
+            "steps": int(_cfg_num(second, "steps", 3, 1, 200)),
+            "denoise": _cfg_num(second, "denoise", 0.30, 0.0, 1.0),
+            # 下面这几个由「🎭 采样解码设置 → 二次采样」直接写入，原样透传给放大器
+            "precision": str(second.get("precision") or "fp32"),
+            "upscaler_model": str(second.get("upscaler_model") or ""),
+            "device": str(second.get("device") or "cuda"),
+            "enable_chunking": _cfg_bool(second, "enable_chunking", True),
+            "tiling": str(second.get("tiling") or "关闭"),
+            "tiling_tiles": int(_cfg_num(second, "tiling_tiles", 2, 2, 8)),
+            "tiling_overlap": int(_cfg_num(second, "tiling_overlap", 128, 0, 512)),
+        },
+    }
+    return cfg
+
+
+def _snap_overlap(frames):
+    """重叠帧数吸附到最近的合法值（5+17k：5 / 22 / 39 / 56）。"""
+    try:
+        v = int(round(float(frames)))
+    except Exception:
+        v = BATCH_OVERLAP
+    return int(min(OVERLAP_CHOICES, key=lambda c: (abs(c - v), -c)))
+
+
+def _snap_seg_frames(seconds):
+    """「分段时长（秒）」→ 模型帧网格上的帧数（5+17k，夹在 39~362 之间）。
+
+    只用于「一采窗口长度」；段（批）长度由 _plan_batches 按训练区间自动决定。
+    """
+    try:
+        want = int(round(float(seconds) * VIDEO_FPS))
+    except Exception:
+        want = 124
+    want = max(SEG_FRAMES_MIN, min(BATCH_FRAMES_MAX, want))
+    snapped = align_frame_count(want)
+    if snapped > BATCH_FRAMES_MAX:
+        snapped = 5 + 17 * ((BATCH_FRAMES_MAX - 5) // 17)
+    return int(snapped)
+
+
+def _frames_to_sec_text(frames):
+    """帧数 → 「12.75s（306 帧）」这种给面板用的显示文本。"""
+    f = int(frames or 0)
+    return f"{f / float(VIDEO_FPS):.2f}s（{f} 帧）"
+
+
+# ── 音频加载（节点自带，不用外接 LoadAudio）─────────────────────────────────
+
+AUDIO_EXTS = (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".wma", ".webm")
+
+
+def list_input_audios():
+    """input 目录下的音频文件名（给面板下拉用）。"""
+    try:
+        d = folder_paths.get_input_directory()
+        if not os.path.isdir(d):
+            return []
+        return sorted(f for f in os.listdir(d) if f.lower().endswith(AUDIO_EXTS))
+    except Exception:
+        return []
+
+
+def load_audio_any(name):
+    """按文件名（input 目录内）加载音频 → {"waveform": [1,C,L], "sample_rate": SR}。"""
+    if not name or str(name).strip() in ("", "none"):
+        raise ValueError("没有选择音频文件（在节点的音频区选择或上传一个）")
+    path = folder_paths.get_annotated_filepath(str(name))
+    if not path or not os.path.isfile(path):
+        raise ValueError(f"音频文件不存在：{name}")
+    from comfy_extras.nodes_audio import load as _load_audio
+
+    wav, sr = _load_audio(path)
+    return {"waveform": wav.unsqueeze(0), "sample_rate": int(sr)}
+
+
+def slice_audio_time(audio, start_time=0.0, duration=0.0):
+    """按「开始时间 / 时长（秒）」切音频；duration <= 0 表示切到结尾。"""
+    if audio is None or audio.get("waveform") is None:
+        raise ValueError("音频为空")
+    wf = audio["waveform"]
+    sr = int(audio.get("sample_rate") or 0)
+    if sr <= 0:
+        raise ValueError("音频采样率无效")
+    total = int(wf.shape[-1])
+    a = max(0, min(total, int(round(float(start_time or 0.0) * sr))))
+    if float(duration or 0.0) > 0:
+        b = min(total, a + int(round(float(duration) * sr)))
+    else:
+        b = total
+    if b <= a:
+        raise ValueError("音频切片为空：请检查「开始时间 / 音频时长」")
+    return {"waveform": wf[..., a:b], "sample_rate": sr}
+
+def _canvas_for(img_w, img_h, megapixels):
+    """参考图宽高比 + 百万像素 → 32 对齐的生成画布。"""
+    img_w = max(1, int(img_w))
+    img_h = max(1, int(img_h))
+    ratio = img_w / float(img_h)
+    area = max(0.01, float(megapixels)) * 1024 * 1024
+    width = math.sqrt(area * ratio)
+    height = width / ratio
+    return (max(32, int(round(width / 32.0)) * 32),
+            max(32, int(round(height / 32.0)) * 32))
+
+
+def _out_dir_prefix(prefix, fallback="数字人"):
+    """「视频/数字人」→ (output 下的目录绝对路径, 文件名前缀)。"""
+    root = folder_paths.get_output_directory()
+    raw = str(prefix or "").strip().replace("\\", "/").strip("/") or f"视频/{fallback}"
+    parts = [p for p in raw.split("/") if p]
+    name = _safe_story_name(parts[-1]) if parts else fallback
+    folder = os.path.join(root, *parts[:-1]) if len(parts) > 1 else root
+    return folder, (name or fallback)
+
+
+def _suffix_no(name):
+    """Autogrow 端口名 → 序号（ref_image_3 → 3）；没有数字就按 0。"""
+    m = re.search(r"(\d+)$", str(name or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _autogrow_list(mapping):
+    """Autogrow 输入（{ref_image_0: IMAGE, ...}）→ 按端口序号排好的列表，跳过空端口。
+
+    提示词里的 ``<Picture N>`` 是 1 基，所以第 i 个非空项对应 ``<Picture i+1>``。
+    """
+    if not mapping:
+        return []
+    if not isinstance(mapping, dict):
+        return [v for v in (mapping or []) if v is not None]
+    items = sorted(mapping.items(), key=lambda kv: _suffix_no(kv[0]))
+    return [v for _k, v in items if v is not None]
+
+
+def _encode_audio_locked(audio_vae, audio, target_t, tag=TAG):
+    """把源音频编码成「整片音频 latent」，并强制长度 = 模型的音频 token 数。
+
+    长度必须严格等于 ``h3_windows.audio_tokens(帧数)``，否则窗口采样会直接报长度不一致。
+    短了补零（= 静音，mask 依然是 0 表示不重采样），长了截断。
+    """
+    from comfy_extras.nodes_audio import VAEEncodeAudio
+
+    z = VAEEncodeAudio.execute(audio_vae, audio).args[0]["samples"]
+    cur = int(z.shape[-1])
+    if cur > target_t:
+        _log.info(f"[JZL-{tag}]   音频 latent 截断：{cur} → {target_t} 步")
+        z = z[..., :target_t]
+    elif cur < target_t:
+        _log.info(f"[JZL-{tag}]   音频 latent 补零：{cur} → {target_t} 步（尾部静音，不重采样）")
+        z = torch.nn.functional.pad(z, (0, target_t - cur))
+    return z.contiguous()
+
+
+def _slice_audio(audio, start_frame, keep_frames, fps=VIDEO_FPS):
+    """按帧号切音频（帧 ↔ 秒 用 24fps 编辑时钟）。"""
+    if audio is None or audio.get("waveform") is None:
+        return None
+    sr = int(audio.get("sample_rate") or 0)
+    if sr <= 0:
+        return None
+    wf = audio["waveform"]
+    total = int(wf.shape[-1])
+    a = max(0, min(total, int(round(start_frame / float(fps) * sr))))
+    b = max(a, min(total, a + int(round(keep_frames / float(fps) * sr))))
+    return {"waveform": wf[..., a:b], "sample_rate": sr}
+
+
+def _decode_one_chunk(vae, audio_vae, samples, chunk, sample_decode=None, tag=TAG):
+    """解码一个「解码块」：切 latent → 解码 → 丢掉块首的上下文帧（VAE 时序因果）。
+
+    sample_decode 透传给 `_decode_av`：其中的「解码后清理=卸载显存模型」决定解码前是否
+    把采样模型退回内存。不传就等于永远不卸载 —— 采样模型和 VAE 同抢显存，解码会慢好几倍。
+    """
+    from comfy_extras.nodes_lt import LTXVConcatAVLatent
+
+    video_latent, audio_latent = _split_av_latent(samples)
+    v0, v1 = chunk["video"]
+    a0, a1 = chunk["audio"]
+    v_part = dict(video_latent)
+    v_part["samples"] = video_latent["samples"][:, :, int(v0):int(v1)]
+    a_part = dict(audio_latent)
+    a_part["samples"] = audio_latent["samples"][..., int(a0):int(a1)]
+    part = LTXVConcatAVLatent.execute(v_part, a_part).args[0]
+    image, _audio = _decode_av(vae, audio_vae, part, sample_decode, tag=tag, skip_audio=True)
+    if image is None:
+        raise RuntimeError("VAE 解码返回空画面（检查「视觉VAE」是否接对、是否与模型匹配）")
+    drop = int(chunk["drop_frames"])
+    if drop:
+        image = image[drop:]
+    return image
+
+
+# ── 分段：默认按单段帧数均分，面板可改成逐段自定义 ──────────────────────────
+
+
+def _plan_batches_once(total, n, overlap):
+    """把整片均分成 n 段（内部用）。
+
+    帧数恒为 5+17k ⇒ 令 total = 17T+5。第 0 段输出 out0 = 17a0+5（不带重叠头），
+    其余段 out_i = 17a_i（生成长度 = out_i + overlap，overlap = 22 ≡ 5 mod 17，对齐仍是 5+17k）。
+    """
+    T = (int(total) - 5) // 17
+    if n <= 1 or T <= 0:
+        return [(0, int(total), 0, int(total))]
+    overlap = max(0, int(overlap))
+    q, r = divmod(T, n)
+    groups = [q + 1] * r + [q] * (n - r)
+    pos, out = 0, []
+    for i, a in enumerate(groups):
+        if i == 0:
+            out0 = 17 * a + 5
+            out.append((pos, out0, 0, out0))
+            pos += out0
+        else:
+            out_i = 17 * a
+            out.append((pos, out_i + overlap, overlap, out_i))
+            pos += out_i
+    return out
+
+
+def _plan_batches(total, batch_frames, overlap=BATCH_OVERLAP):
+    """把整片均分成若干「段」，每段生成长度都落在模型的训练区间内。
+
+    返回 [(pos, gen_len, head, out_len)]。``batch_frames <= 0`` 或整片不超过上限时只有一段。
+    每段推进量恒为 17 的倍数 ⇒ 段与段的帧网格天然对齐，不会累积错位。
+    """
+    total = int(total)
+    overlap = max(0, int(overlap))
+    cap = int(batch_frames or 0)
+    if cap <= 0 or total <= BATCH_FRAMES_MAX:
+        return [(0, total, 0, total)]
+    cap = max(SEG_FRAMES_MIN, min(BATCH_FRAMES_MAX, cap))
+    a0_max = max(1, (cap - 5) // 17)
+    ai_max = max(1, (cap - overlap) // 17)
+    T = (total - 5) // 17
+    n = 1
+    while a0_max + (n - 1) * ai_max < T:
+        n += 1
+    plan = _plan_batches_once(total, n, overlap)
+    guard = 0
+    while any(g > cap for _p, g, _h, _o in plan) and guard < 64:
+        n += 1
+        plan = _plan_batches_once(total, n, overlap)
+        guard += 1
+    return plan
+
+
+def _seg_out_limits(index, overlap):
+    """某一段的「输出帧数」上下限（第 0 段不带重叠头，其余段要腾出 overlap 给生成长度）。"""
+    if index == 0:
+        return SEG_FRAMES_MIN, BATCH_FRAMES_MAX
+    return 17, max(17, ((BATCH_FRAMES_MAX - overlap) // 17) * 17)
+
+
+def _snap_out(frames, index, overlap):
+    """把用户填的段时长吸附成合法输出帧数。
+
+    第 0 段输出 ≡ 5 (mod 17)；其余段输出 ≡ 0 (mod 17)
+    （这样生成长度 = 输出 + overlap 依然是 5+17k）。
+    """
+    try:
+        want = int(frames or 0)
+    except Exception:
+        want = 0
+    lo, hi = _seg_out_limits(index, overlap)
+    if index == 0:
+        want = max(lo, min(hi, want))
+        snapped = align_frame_count(want)
+        if snapped > hi:
+            snapped = 5 + 17 * ((hi - 5) // 17)
+        return int(snapped)
+    want = max(lo, min(hi, want))
+    return int(max(lo, min(hi, int(round(want / 17.0)) * 17)))
+
+
+def _normalize_segments(specs, total, overlap, default_prompt="", default_ref=1):
+    """把面板给的段列表规范化成「首尾相接、不重不漏」的分段计划。
+
+    specs: [{"frames": 输出帧数, "prompt": 该段提示词, "ref": 参考图序号(1基)}, ...]
+    返回 [(pos, gen_len, head, out_len, prompt, ref)]。
+    """
+    total = int(total)
+    overlap = max(0, int(overlap))
+    specs = [s for s in (specs or []) if isinstance(s, dict)]
+    if not specs:
+        specs = [{"frames": total, "prompt": default_prompt, "ref": default_ref}]
+
+    items = []
+    for s in specs:
+        # 音频已经装满了：面板里剩下的段（UI 上标红「未使用」）直接不参与采样，
+        # 绝不能反过来把前面几段压缩成碎段（那会让每段只剩 17 帧）。
+        if sum(it["out"] for it in items) >= total:
+            break
+        try:
+            want = int(s.get("frames") or 0)
+        except Exception:
+            want = 0
+        prompt = str(s.get("prompt") or "").strip() or default_prompt
+        ref = max(1, int(s.get("ref") or default_ref))
+        idx = len(items)
+        _lo, hi = _seg_out_limits(idx, overlap)
+        if want <= hi:
+            items.append({"out": _snap_out(want, idx, overlap), "prompt": prompt, "ref": ref})
+            continue
+        # 用户填的段超过单段上限：均分成若干子段（提示词/参考图原样继承）
+        k = max(2, int(math.ceil(want / float(hi))))
+        per = want / float(k)
+        for _ in range(k):
+            idx = len(items)
+            items.append({"out": _snap_out(per, idx, overlap), "prompt": prompt, "ref": ref})
+
+    def _sum():
+        return sum(it["out"] for it in items)
+
+    # 不够长 → 只往后补段（绝不把用户填的段撑大）
+    guard = 0
+    while _sum() < total and guard < 4000:
+        guard += 1
+        rest = total - _sum()
+        idx = len(items)
+        lo, hi = _seg_out_limits(idx, overlap)
+        add = _snap_out(min(hi, max(lo, rest)), idx, overlap)
+        if add <= 0 or add > hi:
+            add = hi
+        items.append({"out": add, "prompt": default_prompt, "ref": default_ref})
+
+    # 太长 → 从最后一段往前缩，缩到最小还不够就删段
+    guard = 0
+    while _sum() > total and guard < 8000:
+        guard += 1
+        moved = False
+        for i in range(len(items) - 1, -1, -1):
+            lo, _hi = _seg_out_limits(i, overlap)
+            nxt = items[i]["out"] - 17
+            if lo <= nxt:
+                items[i]["out"] = nxt
+                moved = True
+                if _sum() <= total:
+                    break
+        if not moved:
+            if len(items) > 1:
+                items.pop()
+            else:
+                raise ValueError(
+                    f"音频 {total} 帧无法用当前分段时长装下（单段上限 {BATCH_FRAMES_MAX} 帧）")
+    if _sum() != total:
+        raise ValueError(f"分段时长与音频 {total} 帧对不上（内部规范化失败）")
+
+    plan, pos = [], 0
+    for i, it in enumerate(items):
+        head = 0 if i == 0 else overlap
+        plan.append((pos, it["out"] + head, head, it["out"], it["prompt"], it["ref"]))
+        pos += it["out"]
+    return plan
+
+
+def _parse_segment_settings(raw):
+    """解析面板写入的 segment_settings JSON；坏数据一律当作「没填」，回退默认分段。"""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    segs = data.get("segments")
+    if not isinstance(segs, list) or not segs:
+        return None
+    out = []
+    for s in segs:
+        if not isinstance(s, dict):
+            continue
+        try:
+            frames = int(s.get("frames") or 0)
+        except Exception:
+            frames = 0
+        try:
+            ref = int(s.get("ref") or 1)
+        except Exception:
+            ref = 1
+        out.append({"frames": frames, "prompt": str(s.get("prompt") or ""), "ref": ref})
+    return out or None
+
+
+def _batch_audio_latent(full_z, gen_len, head):
+    """从「整片音频 latent」里切出本段要用的那一段（长度 = 本段视频帧对应的音频 token 数）。
+
+    从整片切而不是逐段重新编码：重新编码会因每段起点不同产生几毫秒舍入偏差，
+    段数一多就累积成可听的音画不同步。
+    """
+    want = _win.audio_tokens(int(gen_len))
+    a0 = int(round((max(0, int(head))) * 5.0 / 3.0))
+    seg = full_z[..., a0:a0 + want]
+    if int(seg.shape[-1]) < want:
+        seg = torch.nn.functional.pad(seg, (0, want - int(seg.shape[-1])))
+    return seg.contiguous()
+
+
+def _tail_guide(samples, overlap=BATCH_OVERLAP):
+    """取上一段采样结果的「尾部 overlap 帧」latent，用作下一段第 0 帧的引导。"""
+    tokens = _win.video_tokens(int(overlap))
+    tensors = samples.tensors if getattr(samples, "is_nested", False) else [samples]
+    video = tensors[0]
+    return video[:, :, int(video.shape[2]) - int(tokens):].contiguous()
+
+
+def _build_window_cond(clip, prompt, ref_items, ref_blocks, window, anchor_latent,
+                       keep_image_anchor, audio_slice, tail_latent=None):
+    """单个窗口的条件：参考块 + 首帧锚定（参考图或上一段尾部）+ 该窗口的音频片。
+
+    参考块（ref_items / ref_blocks）由调用方算好后复用；这里只做文本编码。
+    """
+    import node_helpers
+
+    cond = _cond_from_parts(clip, prompt, ref_items, ref_blocks)
+
+    anchor0 = {"resolved_frame_index": 0}
+    if keep_image_anchor and anchor_latent is not None:
+        anchor0["latent"] = anchor_latent
+    if tail_latent is not None:
+        anchor0["latent"] = tail_latent          # 上一段的尾部：时间延续优先于参考图
+    if audio_slice is not None:
+        anchor0["audio_latent"] = audio_slice
+    keyframes = [anchor0] if len(anchor0) > 1 else []
+    return node_helpers.conditioning_set_values(cond, {"minimax_keyframes": keyframes})
+
+
+class JZL_MiniMaxDigitalHuman(io.ComfyNode):
+    """数字人（口播 / 歌曲MV）— 音频驱动 + 窗口混合采样，段内无剪辑点、段间 latent 衔接。"""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="JZL_MiniMaxDigitalHuman",
+            display_name="JZL - 🧑‍🎤 MiniMax-H3 数字人（口播 / MV）",
+            category="JZL/MiniMax",
+            description=(
+                "音频驱动的数字人口播 / 歌曲 MV。音频用 noise_mask=0 锁死（口型逐字对齐、成片直接用源音频），"
+                "视频按段采样 + 重叠窗口加权混合（段内无剪辑点），段与段用尾部 latent 钉引导衔接。"),
+            inputs=[
+                io.Model.Input("model", display_name="模型"),
+                io.Clip.Input("clip", display_name="CLIP"),
+                io.Vae.Input("vae", display_name="视觉VAE"),
+                io.Vae.Input("audio_vae", display_name="音频VAE"),
+                io.Audio.Input("audio", display_name="源音频（可选）", optional=True,
+                               tooltip="可以从别的节点接 AUDIO 进来；不接就用下面的「音频文件」。"
+                                       "两者都走「开始时间 / 音频时长」切片"),
+                io.Combo.Input("audio_file", options=list_input_audios() or ["none"],
+                               default="none", display_name="音频文件",
+                               upload=io.UploadType.audio,
+                               tooltip="input 目录里的音频文件。选好后在节点下方的波形窗里可以试听、拖选区间"),
+                io.Float.Input("start_time", default=0.0, min=0.0, max=36000.0, step=0.01,
+                               display_name="开始时间（秒）",
+                               tooltip="从音频的第几秒开始取"),
+                io.Float.Input("duration", default=0.0, min=0.0, max=36000.0, step=0.01,
+                               display_name="音频时长（秒）",
+                               tooltip="取多长；0 = 从开始时间一直到结尾。成片总长度由它决定"),
+                io.String.Input("duration_display", default="", socketless=True,
+                                display_name="实际时长",
+                                tooltip="只读：按开始时间/时长切出来的实际长度（帧数 + 秒）"),
+                io.Autogrow.Input("ref_images", optional=True,
+                                  template=io.Autogrow.TemplatePrefix(
+                                      io.Image.Input("ref_image", tooltip="参考图（<Picture N>）：人物、场景、道具都放这里"),
+                                      prefix="ref_image_", min=1, max=REF_IMAGE_MAX)),
+                io.Autogrow.Input("ref_videos", optional=True,
+                                  template=io.Autogrow.TemplatePrefix(
+                                      io.Image.Input("ref_video", tooltip="参考视频帧（<Video N>，24fps，2~15 秒）：动作/运镜参考"),
+                                      prefix="ref_video_", min=0, max=REF_VIDEO_MAX)),
+                io.Autogrow.Input("ref_audios", optional=True,
+                                  template=io.Autogrow.TemplatePrefix(
+                                      io.Audio.Input("ref_audio", tooltip="参考音频（<Audio N>）：音色参考"),
+                                      prefix="ref_audio_", min=0, max=REF_AUDIO_MAX)),
+                io.String.Input("prompt", multiline=True, default=DEFAULT_PROMPT, display_name="共用提示词",
+                                tooltip="所有段默认使用这份 H3 六段式提示词（默认已填好「照音轨唱歌/演讲」的通用版）；"
+                                        "分段面板里单独填写的段会覆盖它"),
+                io.String.Input("segment_settings", display_name="分段设置", multiline=False,
+                                socketless=True, default="",
+                                tooltip="分段列表 JSON（由节点上的「🎬 分段」面板写入）："
+                                        "每段的时长、提示词、参考图。随工作流保存"),
+                io.String.Input("story_name", default=DEFAULT_OUT_PREFIX, display_name="分段输出",
+                                tooltip="文件名前缀，格式「文件夹/视频名称」，例如 视频/数字人 → "
+                                        "落盘到 output/视频/ 下，文件名以 数字人 开头。（在「💾 生成视频管理」面板里修改）"),
+                io.String.Input("manager_settings", display_name="节点配置", multiline=True,
+                                socketless=True, default="",
+                                tooltip="本节点完整配置 JSON（由 🎨 生成参数设置 / "
+                                        "🎭 采样解码设置 写入），随工作流保存"),
+            ],
+            outputs=[
+                io.Video.Output("videos", display_name="成片", is_output_list=True,
+                                tooltip="落盘的每一段（VIDEO 指向文件，不占内存）；"
+                                        "多段时接「XB-BOX - 🎬 视频批量拼接」勾选拼接保存"),
+            ],
+            is_output_node=True,
+        )
+
+    @classmethod
+    def fingerprint_inputs(cls, manager_settings="", seed=0, **kwargs):
+        """配置变了就必须重跑；种子随机时每轮都算新输入。"""
+        try:
+            data = {}
+            for k, v in kwargs.items():
+                if isinstance(v, dict):
+                    v = {kk: ("<img>" if hasattr(vv, "shape") else vv) for kk, vv in v.items()}
+                elif hasattr(v, "shape"):
+                    v = "<tensor>"
+                data[k] = v
+            return json.dumps([data, str(manager_settings)], sort_keys=True,
+                              ensure_ascii=False, default=str)
+        except Exception:
+            return "no-fingerprint"
+
+    @classmethod
+    def execute(cls, model, clip, vae, audio_vae, prompt="", segment_settings="",
+                story_name=DEFAULT_OUT_PREFIX, manager_settings="",
+                audio=None, audio_file="none", start_time=0.0, duration=0.0,
+                duration_display="", ref_images=None, ref_videos=None,
+                ref_audios=None) -> io.NodeOutput:
+        cfg = _parse_dh_settings(manager_settings)
+        gp, sd = cfg["gen_params"], cfg["sample_decode"]
+        save_segments = bool(cfg["save"]["segments"])
+
+        imgs = _autogrow_list(ref_images)
+        vids = _autogrow_list(ref_videos)
+        auds = _autogrow_list(ref_audios)
+        if not imgs:
+            raise ValueError("必须接至少 1 张参考图：人物身份与构图以它为准。")
+
+        # ── 音频：优先用接进来的 AUDIO，否则读「音频文件」，再按开始时间/时长切片 ──
+        if audio is None:
+            audio = load_audio_any(audio_file)
+        audio = slice_audio_time(audio, start_time, duration)
+
+        base_prompt = (prompt or "").strip() or DEFAULT_PROMPT
+        wf = audio.get("waveform")
+        sr = int(audio.get("sample_rate") or 0)
+        if wf is None or sr <= 0:
+            raise ValueError("源音频没有波形数据（可能接错了端口）。")
+        seconds = float(wf.shape[-1]) / float(sr)
+        frames = max(5, int(round(seconds * VIDEO_FPS)))
+        total = align_frame_count(frames)
+
+        ih, iw = int(imgs[0].shape[1]), int(imgs[0].shape[2])
+        width, height = _canvas_for(iw, ih, gp["megapixels"])
+
+        # 「分段时长」→ 一采窗口帧数；「重叠帧数」同时用于窗口之间与段与段之间
+        win_frames = _snap_seg_frames(gp["segment_seconds"])
+        overlap = _snap_overlap(gp["overlap_frames"])
+        cut_mode = gp["mode"] == MODE_CUT
+        # 分镜生成：段与段独立采样（不传尾部 latent），接缝处只保留最小重叠后丢掉
+        seam_overlap = 5 if cut_mode else overlap
+
+        # ── 分段计划：面板给的就用面板的，否则按训练区间自动均分 ──────────────
+        # 一镜到底只用「一个提示词」+ 按音频长度自动分段，分段卡片只属于分镜生成
+        specs = _parse_segment_settings(segment_settings) if cut_mode else None
+        if specs is None:
+            plan = _plan_batches(total, BATCH_FRAMES_MAX, seam_overlap)
+            plan = [(p, g, h, o, base_prompt, gp["anchor_ref"]) for (p, g, h, o) in plan]
+        else:
+            plan = _normalize_segments(specs, total, seam_overlap,
+                                       default_prompt=base_prompt, default_ref=gp["anchor_ref"])
+
+        base_seed = int(_resolve_seed(sd["seed_mode"], int(sd["seed"] or 0), 0))
+        _log.key(f"[JZL-{TAG}] ─────────────────────────────────────────────")
+        _log.key(f"[JZL-{TAG}] 音频 {seconds:.2f} 秒 → {frames} 帧（对齐 {total} 帧 = "
+                 f"{total / float(VIDEO_FPS):.2f} 秒）")
+        _log.key(f"[JZL-{TAG}] 画布 {width}×{height}｜锚定图 {iw}×{ih}｜{gp['megapixels']} MP")
+        _log.key(f"[JZL-{TAG}] 参考：图 {len(imgs)} 张｜视频 {len(vids)} 段｜音频 {len(auds)} 条")
+        _log.key(f"[JZL-{TAG}] 分段：{len(plan)} 段"
+                 + ("" if len(plan) == 1 else f"（段间重叠 {seam_overlap} 帧）")
+                 + f"｜来源={'分段面板' if specs is not None else '按音频长度自动切'}")
+        _log.key(f"[JZL-{TAG}] 配置：{gp['mode']}｜{sd['sampler']} {sd['steps']} 步｜"
+                 f"CFG {sd['cfg']}｜分段时长 {win_frames / float(VIDEO_FPS):.2f}s"
+                 f"（{win_frames} 帧）｜重叠 {overlap} 帧｜锚定={gp['anchor']}｜"
+                 f"音频引导={'开' if gp['audio_guide'] else '关'}｜"
+                 f"二采={'开' if sd['second']['enabled'] else '关'}｜"
+                 f"解码清理={sd['decode_cleanup']}｜种子 {base_seed}（{sd['seed_mode']}）")
+
+        # ── 音频锁死：整片编码一次 → 每段按 token 索引精确切片 ────────────────
+        target_t = _win.audio_tokens(total)
+        _t = time.time()
+        audio_z_full = _encode_audio_locked(audio_vae, audio, target_t, tag=TAG)
+        _log.key(f"[JZL-{TAG}] 音频编码完成：{target_t} 步 latent｜{_fmt_secs(time.time() - _t)}")
+
+        def _encode_refs_at(cw, ch, length):
+            """参考块只在给定画布上编码一次（VAE），窗口条件复用这些块。"""
+            holder = []
+            _encode_ref_to_video(
+                clip, vae, audio_vae, base_prompt, cw, ch, int(length),
+                ref_images=imgs, ref_videos=vids, ref_video_audios=[], ref_audios=auds,
+                defer=holder)
+            return holder[0]["ref_items"], holder[0]["ref_blocks"]
+
+        _t = time.time()
+        ref_items, ref_blocks = _encode_refs_at(width, height, plan[0][1])
+        n_img_blk = len([b for b in ref_blocks if b.get("kind") == "image"])
+        n_vid_blk = len([b for b in ref_blocks if b.get("kind") in ("video", "video_audio")])
+        n_aud_blk = len([b for b in ref_blocks if b.get("kind") == "audio"])
+        _log.key(f"[JZL-{TAG}] 参考块编码完成：图 {n_img_blk}｜视频 {n_vid_blk}｜音频 {n_aud_blk}"
+                 f"｜{_fmt_secs(time.time() - _t)}")
+
+        anchor_cache = {}
+
+        def _anchor_of(idx, cw, ch):
+            idx = max(1, min(len(imgs), int(idx or 1)))
+            key = (idx, int(cw), int(ch))
+            if key not in anchor_cache:
+                anchor_cache[key] = vae.encode(_resize(imgs[idx - 1][:1], cw, ch, "disabled"))
+            return anchor_cache[key]
+
+        def _build_conds(seg_prompt, seg_ref, anchor_allowed, tail, audio_z, gen_len,
+                         cw, ch, ri, rb, tag_b):
+            """给一个采样阶段（一采 / 二采）构建整套窗口条件。"""
+            windows_ = _win.plan_windows(int(gen_len), win_frames, overlap)
+            anchor_lat = None if not anchor_allowed else _anchor_of(seg_ref, cw, ch)
+            _t2 = time.time()
+            conds_ = []
+            for i, w in enumerate(windows_):
+                if gp["anchor"] == ANCHOR_EVERY:
+                    keep_img = (tail is None or i > 0)
+                elif gp["anchor"] == ANCHOR_FIRST:
+                    keep_img = (i == 0 and tail is None)
+                else:
+                    keep_img = False
+                a_slice = None
+                if gp["audio_guide"]:
+                    a0 = int(w.audio_start)
+                    a_slice = audio_z[..., a0:a0 + int(w.audio_len)].contiguous()
+                conds_.append(_build_window_cond(
+                    clip, seg_prompt, ri, rb, w, anchor_lat, keep_img, a_slice,
+                    tail_latent=(tail if i == 0 else None)))
+            _log.key(f"[JZL-{tag_b}] 条件编码完成：{len(windows_)} 个窗口｜"
+                     f"{_fmt_secs(time.time() - _t2)}")
+            return windows_, conds_
+
+        from comfy_extras.nodes_lt import LTXVConcatAVLatent
+
+        out_dir, story = _out_dir_prefix(story_name, fallback="数字人")
+        # 💾「保存分段视频」：每段采样结果额外复制一份到 <保存目录>/<视频名称>_分段/
+        seg_dir = os.path.join(out_dir, f"{story}_分段") if save_segments else None
+        seg_counter0 = _next_counter(seg_dir, f"{story}_分段") if seg_dir else 1
+        out_files = []
+        counter0 = _next_counter(out_dir, f"{story}_成片")
+        prev_samples = None
+        done_frames = 0
+
+        for bi, (pos, gen_len, head, out_len, seg_prompt, seg_ref) in enumerate(plan):
+            tag_b = TAG if len(plan) == 1 else f"{TAG}·段{bi + 1}"
+            if out_len <= 0:
+                continue
+            if len(plan) > 1:
+                _log.key(f"[JZL-{TAG}] ── 段 {bi + 1}/{len(plan)}：源帧 "
+                         f"{pos - head}..{pos - head + gen_len}｜生成 {gen_len} 帧 → 输出 {out_len} 帧"
+                         + (f"（丢开头 {head} 帧重叠）" if head else "")
+                         + f"｜锚定图 {seg_ref}")
+
+            latent, _fc = _empty_av_latent(width, height, int(gen_len))
+            audio_z = _batch_audio_latent(audio_z_full, int(gen_len), int(head))
+            audio_part = {"samples": audio_z, "noise_mask": torch.zeros_like(audio_z)}
+            latent = LTXVConcatAVLatent.execute(latent, audio_part).args[0]
+            _log.info(f"[JZL-{tag_b}] 音频锁死：noise_mask=0（模型只去噪视频，音频每步原样保留）")
+
+            # 分镜生成：段与段之间不做 latent 引导（接缝硬切）
+            tail = None
+            if (not cut_mode) and prev_samples is not None:
+                tail = _tail_guide(prev_samples, seam_overlap)
+            windows, conds = _build_conds(
+                seg_prompt, seg_ref, gp["anchor"] != ANCHOR_NONE, tail, audio_z,
+                gen_len, width, height, ref_items, ref_blocks, tag_b)
+            _log.key(f"[JZL-{tag_b}] {_win.describe(windows, int(gen_len))}")
+
+            ws = _win.WindowSet(windows, conds, int(gen_len))
+            conditioning = _win.windowed_conditioning(ws)
+            _log.key(f"[JZL-{tag_b}] 开始采样…（整段一次采样，{len(windows)} 个窗口重叠混合）")
+            _t = time.time()
+            seg_seed = int(_resolve_seed(sd["seed_mode"], base_seed, bi))
+            if sd["sigmas_mode"] == "custom":
+                vals = _sigmas_from_text(sd["custom_sigmas"])
+                samples = _win.sample_windowed(
+                    model, conditioning, latent, seg_seed,
+                    sampler_name=sd["sampler"], cfg=float(sd["cfg"]),
+                    sigmas=torch.FloatTensor(vals), disable_pbar=False, tag=tag_b)
+                steps_used = max(1, len(vals) - 1)
+            else:
+                samples = _win.sample_windowed(
+                    model, conditioning, latent, seg_seed,
+                    steps=int(sd["steps"]), cfg=float(sd["cfg"]),
+                    sampler_name=sd["sampler"], scheduler=sd["scheduler"],
+                    denoise=float(sd["denoise"]), sigmas=None, disable_pbar=False, tag=tag_b)
+                steps_used = int(sd["steps"])
+            _log.key(f"[JZL-{tag_b}] ✅ 采样完成：{_fmt_secs(time.time() - _t)}"
+                     f"（{steps_used} 步 × {len(windows)} 窗口）")
+
+            # ── 二采：放大 latent 后按同一套窗口再跑一次 ────────────────────
+            if sd["second"]["enabled"]:
+                sec_cfg = sd["second"]
+                if gp["second_mode"] == "目标分辨率":
+                    sec_w, sec_h = int(gp["second_width"]), int(gp["second_height"])
+                else:
+                    s = math.sqrt(float(gp["upscale_scale"]))
+                    sec_w = max(32, int(round(width * s / 32.0)) * 32)
+                    sec_h = max(32, int(round(height * s / 32.0)) * 32)
+                _log.key(f"[JZL-{tag_b}] 二采：放大到 {sec_w}×{sec_h} 后按同一套窗口再跑一次")
+                try:
+                    ri2, rb2 = _encode_refs_at(sec_w, sec_h, gen_len)
+                    win2, conds2 = _build_conds(
+                        seg_prompt, seg_ref, gp["anchor"] != ANCHOR_NONE, None,
+                        _batch_audio_latent(audio_z_full, int(gen_len), int(head)),
+                        gen_len, sec_w, sec_h, ri2, rb2, f"{tag_b}·二采")
+                    samples = _second_pass_windowed(
+                        model, samples, conds2, win2, int(gen_len), sec_w, sec_h,
+                        gp, sec_cfg, sd, seg_seed, tag=tag_b)
+                    width, height = sec_w, sec_h
+                    _log.key(f"[JZL-{tag_b}] ✅ 二采完成")
+                except Exception as _se:
+                    _log.key(f"[JZL-{tag_b}] ⚠️ 二采失败，退回一采结果"
+                             f"（{type(_se).__name__}: {_se}）")
+            prev_samples = samples
+
+            # 解码前卸载采样模型：采样已结束，模型没理由继续占显存
+            sample_decode = {"decode_cleanup": sd["decode_cleanup"]}
+            if sample_decode["decode_cleanup"] == "卸载显存模型":
+                _cleanup_vram("卸载显存模型", tag=tag_b, label="解码前卸载显存模型")
+
+            chunks = _win.plan_decode_chunks(int(gen_len), 1200)
+            _log.key(f"[JZL-{tag_b}] 开始解码…（{len(chunks)} 块｜"
+                     f"清理={sample_decode['decode_cleanup']}）")
+            for ci, ch in enumerate(chunks):
+                _t = time.time()
+                n = min(int(ch["keep_frames"]), out_len - int(ch["frame_start"]))
+                if n <= 0:
+                    continue
+                image = _decode_one_chunk(vae, audio_vae, samples, ch,
+                                          sample_decode=sample_decode, tag=tag_b)[:n]
+                src_start = pos + int(ch["frame_start"])
+                audio_out = _slice_audio(audio, src_start, n)
+                label = "成片" if len(plan) * len(chunks) == 1 else f"成片块{len(out_files) + 1}"
+                path = _save_segment_mp4(
+                    image, audio_out, out_dir, len(out_files) + 1,
+                    story_name=story, counter=counter0 + len(out_files), label=label)
+                out_files.append(path)
+                done_frames += n
+                _log.key(f"[JZL-{tag_b}] 块 {ci + 1}/{len(chunks)} 已落盘：{path}"
+                         f"（源帧 {src_start}..{src_start + n}，{n} 帧｜"
+                         f"{_fmt_secs(time.time() - _t)}）")
+                # 💾「保存分段视频」：同一份文件再放一份到 分段/ 子目录（纯复制，不二次编码）
+                if seg_dir:
+                    try:
+                        os.makedirs(seg_dir, exist_ok=True)
+                        seg_tail = "" if len(chunks) == 1 else f"块{ci + 1}"
+                        dst = os.path.join(
+                            seg_dir,
+                            f"{story}_分段{bi + 1}{seg_tail}_"
+                            f"{seg_counter0 + len(out_files) - 1:05d}.mp4")
+                        shutil.copy2(path, dst)
+                        _log.key(f"[JZL-{tag_b}] 分段副本已存：{dst}")
+                    except Exception as _ce:
+                        _log.key(f"[JZL-{tag_b}] ⚠️ 分段副本保存失败"
+                                 f"（{type(_ce).__name__}: {_ce}）")
+
+        _log.key(f"[JZL-{TAG}] ─────────────────────────────────────────────")
+        _log.key(f"[JZL-{TAG}] 成片 {done_frames} 帧 = {done_frames / float(VIDEO_FPS):.2f} 秒"
+                 f"（{len(plan)} 段）")
+        if len(out_files) > 1:
+            _log.key(f"[JZL-{TAG}] 已分 {len(out_files)} 块落盘：接「XB-BOX - 🎬 视频批量拼接」"
+                     f"勾选「拼接保存」即可无损拼成一整条")
+        if seg_dir:
+            _log.key(f"[JZL-{TAG}] 分段视频：{len(out_files)} 个副本 → {seg_dir}")
+
+        videos = []
+        try:
+            from comfy_api.input_impl import VideoFromFile
+            videos = [VideoFromFile(p) for p in out_files]
+        except Exception as exc:
+            _log.key(f"[JZL-{TAG}] ⚠️ 无法把落盘文件包成 VIDEO 输出：{exc}")
+        return io.NodeOutput(videos, ui={"jzl_dh_seed": [str(int(base_seed))]})

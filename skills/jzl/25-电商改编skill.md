@@ -107,6 +107,7 @@ non_diegetic_music: N/A
    （`<Subject 2>` 的包装以 `<Picture 2>` 为准）。
 5. **不许加广告元素**：不加角标、不加促销贴纸、不加字幕条、不加转场特效、不加台标（除非用户明确要求）。
 6. **未出场不许凭空生成**：`<Subject 1>` / `<Subject 2>` 在本段画面里本来不存在的，不许造出来。
+   写一句英文锁：`each <Subject i> appears only where <Video 1> already shows one`。
 7. **跨分段锚点一致**：两个 subject 的外观锚点只在 `subject_definitions` 写一次、写死，全片复用，
    杜绝换装、换款、脸型漂移、包装变色。
 8. **`<Picture N>` 不是画面内容**：不单独占一行，只在对应 `<Subject N>` 的定义里被引用。
