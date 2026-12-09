@@ -1,11 +1,14 @@
 """JZL MiniMax — 🧑‍🎤 数字人（口播 / 歌曲MV）
 
 音频驱动：音频 latent 用 ``noise_mask=0`` 锁死（模型只去噪视频），口型逐字对齐、成片直接
-用源音频混流。视频按「段」采样，每段内部再切重叠窗口、按斜坡权重混合 → 段内无剪辑点；
-段与段之间把上一段尾部 latent 钉进下一段第 0 帧（22 帧重叠后丢掉）→ 肉眼无接缝。
+用源音频混流。
 
-为什么必须分段：模型训练区间约 124~362 帧（5~15 秒），一次跑更长会一路外推位置编码，
-越往后越糊、皮肤发油。
+一镜到底：整片只做**一次**采样。采样器把长片切成若干「重叠窗口」（每窗 ≤ 分段时长，
+落在模型训练区间 124~362 帧内），每次模型调用只看一窗，窗口之间按斜坡权重混合
+→ 全片无剪辑点、无接缝。所以「段」不再承担质量职责；只有整片 latent / 混合缓冲区
+放不进显存时（``_long_take_cap_frames`` 按画布与可用显存反推）才会再切批。
+
+分镜生成：按面板卡片逐段独立采样（段间硬切），段与段之间不传尾部 latent。
 
 参数与「人物替换 / 视频编辑」走同一套 ``manager_settings``：面板写什么、后端就读什么。
 """
@@ -94,6 +97,10 @@ DEFAULT_PROMPT = "\n".join([
 MODE_LONG = "一镜到底"
 MODE_CUT = "分镜生成"
 
+# 段间采样方式（一镜到底）
+CROSS_MIX = "整片一次混合"        # 窗口共享同一条去噪轨迹、重叠区斜坡混合（整片一致性好）
+CROSS_SEQ = "逐段因果衔接"        # 每段独立采样，段首钉上一段真实尾部 latent（动作最连续）
+
 ANCHOR_EVERY = "每窗口锚定参考图"
 ANCHOR_FIRST = "仅首帧锚定"
 ANCHOR_NONE = "不锚定"
@@ -102,8 +109,14 @@ DECODE_CLEANUP_OPTIONS = ["卸载显存模型", "不做清理"]
 
 # 分段衔接：重叠帧（每段开头钉上一段尾部这么多帧，解码后丢掉）
 BATCH_OVERLAP = 22
-# 单段帧数上限：模型的训练区间是 124~362 帧
+# 单段帧数上限：模型的训练区间是 124~362 帧（分镜生成模式下的单张卡片上限）
 BATCH_FRAMES_MAX = 362
+# 一镜到底：整片一次采样（窗口已把每次模型调用压在一窗之内），正常情况下**不再分批**。
+# 只有「整片 latent + 混合缓冲区」放不进显存时才按 _long_take_cap_frames() 算出的上限切批；
+# 查不到显存时用这个保守值兜底（1195 帧 ≈ 50 秒，17k+5 网格）。
+LONG_TAKE_FRAMES_MAX = 1195
+# 一镜到底单批的下限：再小就没意义了（等于强制用户降分辨率），到这一步只会打印警告
+LONG_TAKE_FRAMES_MIN = 124
 # 单段生成的帧数下限：再短就凑不出一个可混合的窗口
 SEG_FRAMES_MIN = 39
 # 「分段时长 / 重叠帧数」吸附到模型帧网格（5+17k）后的可选值
@@ -126,7 +139,9 @@ _DH_DEFAULTS = {
         "default_blocks": 30,
         # 重叠帧数：相邻窗口/相邻段的重叠帧（只能是 5 / 22 / 39 / 56）
         "overlap_frames": BATCH_OVERLAP,
-        "anchor": ANCHOR_EVERY,
+        # 段间采样方式：整片一次混合（默认，窗口共享一条去噪轨迹）/ 逐段因果衔接
+        "cross_seg": CROSS_MIX,
+        "anchor": ANCHOR_FIRST,
         "anchor_ref": 1,
         "audio_guide": True,
         # 二采（放大后按同一套窗口再跑一次）
@@ -187,6 +202,16 @@ def _fmt_secs(sec):
     return f"{h} 小时 {m} 分"
 
 
+def _norm_anchor(value):
+    """锚定档位归一化：历史配置里的「每窗口锚定参考图」已废弃
+    （它会把参考图钉在每个窗口起点 → 姿势每隔一个窗口被拽回参考姿态）。
+    旧工作流统一迁移到「仅首帧锚定」。"""
+    v = str(value or "").strip()
+    if v == ANCHOR_NONE:
+        return ANCHOR_NONE
+    return ANCHOR_FIRST
+
+
 def _parse_dh_settings(raw):
     """manager_settings JSON → 规范化配置（缺键/脏值一律安全回退默认值）。"""
     cfg = json.loads(json.dumps(_DH_DEFAULTS))
@@ -223,7 +248,8 @@ def _parse_dh_settings(raw):
         "default_blocks": int(round(_cfg_num(gp, "default_blocks", 30, 10, 300) / 10.0)) * 10,
         "overlap_frames": _snap_overlap(_cfg_num(gp, "overlap_frames", BATCH_OVERLAP,
                                                  5, 56)),
-        "anchor": _cfg_opt(gp, "anchor", ANCHOR_EVERY, (ANCHOR_EVERY, ANCHOR_FIRST, ANCHOR_NONE)),
+        "cross_seg": _cfg_opt(gp, "cross_seg", CROSS_MIX, (CROSS_MIX, CROSS_SEQ)),
+        "anchor": _norm_anchor(gp.get("anchor")),
         "anchor_ref": int(_cfg_num(gp, "anchor_ref", 1, 1, REF_IMAGE_MAX)),
         "audio_guide": _cfg_bool(gp, "audio_guide", True),
         "upscale_scale": _cfg_num(gp, "upscale_scale", 2.0, 1.0, 4.0),
@@ -473,18 +499,54 @@ def _plan_batches_once(total, n, overlap):
     return out
 
 
-def _plan_batches(total, batch_frames, overlap=BATCH_OVERLAP):
-    """把整片均分成若干「段」，每段生成长度都落在模型的训练区间内。
+def _long_take_cap_frames(width, height, model=None, free_bytes=None, model_bytes=None):
+    """一镜到底「单批上限」帧数 —— 唯一的约束是显存，不是模型训练区间。
 
-    返回 [(pos, gen_len, head, out_len)]。``batch_frames <= 0`` 或整片不超过上限时只有一段。
-    每段推进量恒为 17 的倍数 ⇒ 段与段的帧网格天然对齐，不会累积错位。
+    一镜到底每批就是一个窗口（分段时长），窗口内部不再切分；批与批之间用上一批真实的
+    尾部 latent 衔接。所以这里只要保证「一批的 latent + 采样器缓冲区」放得进显存即可：
+    按画布反推，最多吃「装完模型后剩余显存」的 1/3，剩下的留给窗口激活值。
+
+    返回恒为 17k+5 网格；显存查不到时退回 LONG_TAKE_FRAMES_MAX（保守 50 秒）。
+    free_bytes / model_bytes 仅供测试注入。
+    """
+    # 每帧的 latent 元素数：24 通道 × 5/17 个时间 token × 空间（H/16 × W/16）
+    per_frame = 24.0 * (5.0 / 17.0) * max(1, height // 16) * max(1, width // 16)
+    # 整片级缓冲约 4 份（latent / noise / 输出 / 混合视频+权重），按 float32 计
+    per_frame_bytes = per_frame * 4.0 * 4.0
+    try:
+        if free_bytes is None:
+            import comfy.model_management as _mm
+            free_bytes = float(_mm.get_free_memory())
+            if model_bytes is None and model is not None:
+                model_bytes = float(_mm.module_size(getattr(model, "model", model)))
+        model_bytes = float(model_bytes or 0.0)
+        # 模型还没加载：先预留 1.15 倍权重，剩下的才算能拿来放整片缓冲
+        budget = max(0.0, float(free_bytes) - model_bytes * 1.15) * 0.33
+    except Exception:
+        budget = 0.0
+    if budget <= 0:
+        return LONG_TAKE_FRAMES_MAX
+    frames = max(LONG_TAKE_FRAMES_MIN, int(budget / max(1.0, per_frame_bytes)))
+    return 5 + 17 * max(1, (frames - 5) // 17)
+
+
+def _plan_batches(total, batch_frames, overlap=BATCH_OVERLAP):
+    """把整片均分成若干「采样批次」，每批长度不超过 ``batch_frames``。
+
+    返回 [(pos, gen_len, head, out_len)]。``batch_frames <= 0`` 或整片不超过它时只有一批。
+    每批推进量恒为 17 的倍数 ⇒ 批与批的帧网格天然对齐，不会累积错位。
+
+    注意：一批内部还会再切重叠窗口（每窗 ≤ 分段时长），所以「批」不是质量边界，
+    只是显存边界 —— 一镜到底按显存算（``_long_take_cap_frames``），分镜生成走面板卡片。
     """
     total = int(total)
     overlap = max(0, int(overlap))
     cap = int(batch_frames or 0)
-    if cap <= 0 or total <= BATCH_FRAMES_MAX:
+    if cap <= 0:
         return [(0, total, 0, total)]
-    cap = max(SEG_FRAMES_MIN, min(BATCH_FRAMES_MAX, cap))
+    cap = max(SEG_FRAMES_MIN, cap)
+    if total <= cap:
+        return [(0, total, 0, total)]
     a0_max = max(1, (cap - 5) // 17)
     ai_max = max(1, (cap - overlap) // 17)
     T = (total - 5) // 17
@@ -638,14 +700,18 @@ def _parse_segment_settings(raw):
     return out or None
 
 
-def _batch_audio_latent(full_z, gen_len, head):
+def _batch_audio_latent(full_z, gen_len, start_frame=0):
     """从「整片音频 latent」里切出本段要用的那一段（长度 = 本段视频帧对应的音频 token 数）。
+
+    ``start_frame`` 是本段**生成范围**的起始源帧（= pos − head；第一批就是 pos）。
+    ⚠️ 必须是「本段在整片里的位置」，不能只传 head —— 否则第 2 段起会一直拿开头的音频，
+    画面在后段、口型还在开头（音画完全错位）。
 
     从整片切而不是逐段重新编码：重新编码会因每段起点不同产生几毫秒舍入偏差，
     段数一多就累积成可听的音画不同步。
     """
     want = _win.audio_tokens(int(gen_len))
-    a0 = int(round((max(0, int(head))) * 5.0 / 3.0))
+    a0 = max(0, int(round(max(0, int(start_frame)) * _win.AUDIO_PER_FRAME)))
     seg = full_z[..., a0:a0 + want]
     if int(seg.shape[-1]) < want:
         seg = torch.nn.functional.pad(seg, (0, want - int(seg.shape[-1])))
@@ -805,11 +871,28 @@ class JZL_MiniMaxDigitalHuman(io.ComfyNode):
         # 分镜生成：段与段独立采样（不传尾部 latent），接缝处只保留最小重叠后丢掉
         seam_overlap = 5 if cut_mode else overlap
 
-        # ── 分段计划：面板给的就用面板的，否则按训练区间自动均分 ──────────────
-        # 一镜到底只用「一个提示词」+ 按音频长度自动分段，分段卡片只属于分镜生成
+        # ── 分段计划 ──────────────────────────────────────────────────────────
+        # 一镜到底：整片一次采样（窗口负责把每次模型调用压在一窗之内），
+        #           分不分批只看显存预算（_long_take_cap_frames）。
+        # 分镜生成：面板卡片逐段独立采样；一镜到底忽略分段卡片。
+        long_cap = 0
+        chunk = 0
         specs = _parse_segment_settings(segment_settings) if cut_mode else None
         if specs is None:
-            plan = _plan_batches(total, BATCH_FRAMES_MAX, seam_overlap)
+            # 一镜到底两种采样方式（都保留尾部 latent 跨批衔接，只是「批」的粒度不同）：
+            #  · 整片一次混合：批 = 显存允许的整片 → 窗口共享一条去噪轨迹、重叠区斜坡混合
+            #                （整片一致性好，接缝是"算出来"的）
+            #  · 逐段因果衔接：批 = 一个窗口（分段时长）→ 每段独立采样，段首钉上一段真实尾部
+            #                （动作最连续，代价是段间一致性全靠条件引导）
+            long_cap = _long_take_cap_frames(width, height, model=model)
+            if gp["cross_seg"] == CROSS_SEQ:
+                chunk = max(SEG_FRAMES_MIN, min(int(win_frames), int(long_cap)))
+                if chunk < int(win_frames):
+                    _log.key(f"[JZL-{TAG}] ⚠️ 显存预算只够单批 {chunk} 帧（设定 {win_frames} 帧）→ "
+                             f"已自动缩小每批；想恢复请降画布或换更小的模型")
+            else:
+                chunk = int(long_cap)
+            plan = _plan_batches(total, chunk, seam_overlap)
             plan = [(p, g, h, o, base_prompt, gp["anchor_ref"]) for (p, g, h, o) in plan]
         else:
             plan = _normalize_segments(specs, total, seam_overlap,
@@ -823,10 +906,14 @@ class JZL_MiniMaxDigitalHuman(io.ComfyNode):
         _log.key(f"[JZL-{TAG}] 参考：图 {len(imgs)} 张｜视频 {len(vids)} 段｜音频 {len(auds)} 条")
         _log.key(f"[JZL-{TAG}] 分段：{len(plan)} 段"
                  + ("" if len(plan) == 1 else f"（段间重叠 {seam_overlap} 帧）")
-                 + f"｜来源={'分段面板' if specs is not None else '按音频长度自动切'}")
+                 + f"｜来源={'分段面板' if specs is not None else '按音频长度自动切'}"
+                 + ("" if specs is not None
+                    else f"｜{gp['cross_seg']}：每批 ≤{chunk} 帧，批内按 {win_frames} 帧窗口，"
+                         f"跨批钉上一批真实尾部 latent"))
         _log.key(f"[JZL-{TAG}] 配置：{gp['mode']}｜{sd['sampler']} {sd['steps']} 步｜"
                  f"CFG {sd['cfg']}｜分段时长 {win_frames / float(VIDEO_FPS):.2f}s"
                  f"（{win_frames} 帧）｜重叠 {overlap} 帧｜锚定={gp['anchor']}｜"
+                 f"段间={gp['cross_seg']}｜"
                  f"音频引导={'开' if gp['audio_guide'] else '关'}｜"
                  f"二采={'开' if sd['second']['enabled'] else '关'}｜"
                  f"解码清理={sd['decode_cleanup']}｜种子 {base_seed}（{sd['seed_mode']}）")
@@ -871,12 +958,9 @@ class JZL_MiniMaxDigitalHuman(io.ComfyNode):
             _t2 = time.time()
             conds_ = []
             for i, w in enumerate(windows_):
-                if gp["anchor"] == ANCHOR_EVERY:
-                    keep_img = (tail is None or i > 0)
-                elif gp["anchor"] == ANCHOR_FIRST:
-                    keep_img = (i == 0 and tail is None)
-                else:
-                    keep_img = False
+                # 参考图只钉「整片（或该批）的第 0 帧」：每窗口都钉 = 每 N 帧把姿势拽回参考图。
+                # 窗口 i>0 / 非首批的衔接一律靠上一段尾部 latent（真实前文），不钉图。
+                keep_img = (gp["anchor"] != ANCHOR_NONE and i == 0 and tail is None)
                 a_slice = None
                 if gp["audio_guide"]:
                     a0 = int(w.audio_start)
@@ -910,7 +994,8 @@ class JZL_MiniMaxDigitalHuman(io.ComfyNode):
                          + f"｜锚定图 {seg_ref}")
 
             latent, _fc = _empty_av_latent(width, height, int(gen_len))
-            audio_z = _batch_audio_latent(audio_z_full, int(gen_len), int(head))
+            # 本段的音频 = 整片音频里 [pos-head, pos-head+gen_len) 那一段
+            audio_z = _batch_audio_latent(audio_z_full, int(gen_len), int(pos) - int(head))
             audio_part = {"samples": audio_z, "noise_mask": torch.zeros_like(audio_z)}
             latent = LTXVConcatAVLatent.execute(latent, audio_part).args[0]
             _log.info(f"[JZL-{tag_b}] 音频锁死：noise_mask=0（模型只去噪视频，音频每步原样保留）")
@@ -960,7 +1045,7 @@ class JZL_MiniMaxDigitalHuman(io.ComfyNode):
                     ri2, rb2 = _encode_refs_at(sec_w, sec_h, gen_len)
                     win2, conds2 = _build_conds(
                         seg_prompt, seg_ref, gp["anchor"] != ANCHOR_NONE, None,
-                        _batch_audio_latent(audio_z_full, int(gen_len), int(head)),
+                        _batch_audio_latent(audio_z_full, int(gen_len), int(pos) - int(head)),
                         gen_len, sec_w, sec_h, ri2, rb2, f"{tag_b}·二采")
                     samples = _second_pass_windowed(
                         model, samples, conds2, win2, int(gen_len), sec_w, sec_h,
@@ -977,17 +1062,26 @@ class JZL_MiniMaxDigitalHuman(io.ComfyNode):
             if sample_decode["decode_cleanup"] == "卸载显存模型":
                 _cleanup_vram("卸载显存模型", tag=tag_b, label="解码前卸载显存模型")
 
-            chunks = _win.plan_decode_chunks(int(gen_len), 1200)
+            chunks = _win.plan_decode_chunks(int(gen_len), BATCH_FRAMES_MAX)
             _log.key(f"[JZL-{tag_b}] 开始解码…（{len(chunks)} 块｜"
                      f"清理={sample_decode['decode_cleanup']}）")
             for ci, ch in enumerate(chunks):
                 _t = time.time()
-                n = min(int(ch["keep_frames"]), out_len - int(ch["frame_start"]))
+                start = int(ch["frame_start"])          # 本块在「生成本段」坐标系里的起点
+                keep = int(ch["keep_frames"])
+                # 本段开头 head 帧是上一段的尾部（被 keyframe 钉住、用来续接动作），解码后要丢掉；
+                # 丢掉之后剩下的才是本段真正贡献的画面。
+                skip = max(0, int(head) - start)
+                avail = keep - skip
+                if avail <= 0:
+                    continue
+                out_at = max(0, start - int(head))       # 本块在「输出」坐标系里的起点
+                n = min(avail, out_len - out_at)
                 if n <= 0:
                     continue
                 image = _decode_one_chunk(vae, audio_vae, samples, ch,
-                                          sample_decode=sample_decode, tag=tag_b)[:n]
-                src_start = pos + int(ch["frame_start"])
+                                          sample_decode=sample_decode, tag=tag_b)[skip:skip + n]
+                src_start = pos + out_at
                 audio_out = _slice_audio(audio, src_start, n)
                 label = "成片" if len(plan) * len(chunks) == 1 else f"成片块{len(out_files) + 1}"
                 path = _save_segment_mp4(

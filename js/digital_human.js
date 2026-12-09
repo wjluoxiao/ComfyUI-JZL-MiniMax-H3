@@ -31,9 +31,32 @@ const ZOOM_MAX = 22;
 
 const MODE_LONG = "一镜到底";
 const MODE_CUT = "分镜生成";
-const ANCHOR_EVERY = "每窗口锚定参考图";
+// 锚定档位：参考图只钉整片（或该批）第 0 帧；「每窗口锚定」已废弃
+// （那样等于每 N 帧把姿势拽回参考图，长片会看到手/姿势回弹）。
 const ANCHOR_FIRST = "仅首帧锚定";
 const ANCHOR_NONE = "不锚定";
+const ANCHOR_LEGACY = "每窗口锚定参考图";   // 老工作流里的值 → 载入时迁移到 ANCHOR_FIRST
+
+// 段间采样方式（一镜到底，与后端 CROSS_MIX / CROSS_SEQ 一致）
+const CROSS_MIX = "整片一次混合";
+const CROSS_SEQ = "逐段因果衔接";
+const CROSS_MODES = [
+    {
+        value: CROSS_MIX,
+        title: "整片一次混合：全片共享一条去噪轨迹，窗口重叠区斜坡混合 → 曝光/色调/纹理最一致（推荐）",
+    },
+    {
+        value: CROSS_SEQ,
+        title: "逐段因果衔接：每段独立采样，段首钉上一段真实尾部 latent → 动作最连续，但段间一致性靠条件引导",
+    },
+];
+
+/** 锚定档位归一化（老配置「每窗口锚定参考图」→ 仅首帧锚定）。 */
+function normAnchor(v) {
+    const s = String(v || "");
+    if (s === ANCHOR_LEGACY) return ANCHOR_FIRST;
+    return s === ANCHOR_NONE ? ANCHOR_NONE : ANCHOR_FIRST;
+}
 const OVERLAP_CHOICES = [5, 22, 39, 56];
 const OVERLAP_LABELS = {
     5: "5 帧（≈0.21s，最少）",
@@ -109,7 +132,8 @@ function dhDefaults() {
             segment_seconds: 5.17,
             default_blocks: 30,
             overlap_frames: OVERLAP,
-            anchor: ANCHOR_EVERY,
+            cross_seg: CROSS_MIX,
+            anchor: ANCHOR_FIRST,
             anchor_ref: 1,
             audio_guide: true,
             upscale_scale: 2.0,
@@ -162,6 +186,7 @@ function pruneDhSettings(s) {
     for (const k of Object.keys(d.gen_params)) {
         out.gen_params[k] = s.gen_params?.[k] ?? d.gen_params[k];
     }
+    out.gen_params.anchor = normAnchor(out.gen_params.anchor);   // 老配置「每窗口锚定」→ 仅首帧
     for (const k of Object.keys(d.save)) {
         out.save[k] = !!s.save?.[k];
     }
@@ -334,9 +359,8 @@ function infoText(node) {
     const cut = (gp.mode || MODE_LONG) === MODE_CUT;
     const segs = cut ? readSegments(node) : null;
     const segTxt = segs ? `${segs.length} 段（面板）`
-        : `自动（按音频 ${_snapSegFrames(gp.segment_seconds)} 帧/段）`;
-    const anchorShort = gp.anchor === ANCHOR_EVERY ? "每窗口"
-        : gp.anchor === ANCHOR_FIRST ? "仅首帧" : "不锚定";
+        : `${_snapSegFrames(gp.segment_seconds)} 帧/段 · ${gp.cross_seg === CROSS_SEQ ? "逐段衔接" : "整片混合"}`;
+    const anchorShort = gp.anchor === ANCHOR_NONE ? "不锚定" : "首帧";
     const sw = wOf(node, "story_name");
     const out = String((sw ? readWidgetValue(sw) : "") || "视频/数字人");
     const { dir, name } = jzlSplitOutPrefix(out);
@@ -1211,6 +1235,9 @@ function renderDhGenPanel(c, s, d, node) {
     const gp = s.gen_params;
     renderAutoSave(c, s);
     const touch = () => { try { node?.__jzlUpdateDisplay?.(); } catch (_) {} };
+    // 面板内的「说明」行（整段函数通用，必须在使用前定义）
+    const hint = (text) => el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));"
+        + "margin:-4px 0 10px 172px;line-height:1.7;white-space:pre-line;", text);
     let syncSecRef = null;
 
     c.append(makeSectionTitle("画面"));
@@ -1236,8 +1263,9 @@ function renderDhGenPanel(c, s, d, node) {
     c.append(segHint);
     const syncSegHint = () => {
         const f = _snapSegFrames(gp.segment_seconds);
-        segHint.textContent = `单窗口一次生成上限 ${f} 帧 = ${(f / FPS).toFixed(2)} 秒（自动对齐到模型支持的帧数）。`
-            + "\n显存小就调小（4 秒），显存大可以调大（10~15 秒）；整片会自动切成若干个这么长的窗口，且只采样一次。";
+        segHint.textContent = `单段一次生成上限 ${f} 帧 = ${(f / FPS).toFixed(2)} 秒（自动对齐到模型支持的帧数）。`
+            + "\n整片按这个长度切窗：整片混合＝全片一次采样混合；逐段衔接＝逐段独立采样、段首钉上一段尾部 latent。"
+            + "显存小就调小（4 秒），显存大可以调大（10~15 秒）。";
     };
     syncSegHint();
 
@@ -1262,10 +1290,39 @@ function renderDhGenPanel(c, s, d, node) {
     c.append(ovHint);
     const syncOverlapHint = () => {
         const ov = Number(gp.overlap_frames ?? OVERLAP);
-        ovHint.textContent = `相邻窗口重叠 ${ov} 帧，重叠区按斜坡加权混合，接缝看不出。`
-            + "\n动作越快/越大，建议重叠越多；口播 22 帧足够。分镜生成模式下不参与混合，只用作衔接余量。";
+        ovHint.textContent = `每段开头钉上一段最后 ${ov} 帧（≈${(ov / FPS).toFixed(2)}s）的 latent，`
+            + "生成后这段重叠帧会被裁掉 → 段与段之间动作/姿势连续。"
+            + "\n动作越快/越大，建议重叠越多；口播 22 帧足够。";
     };
     syncOverlapHint();
+
+    c.append(makeSectionTitle("段间采样方式"));
+    const crossRow = el("div", "display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap;");
+    const crossCbs = [];
+    for (const opt of CROSS_MODES) {
+        const lab = el("label", "display:flex;align-items:center;gap:6px;font-size:13px;"
+            + "color:var(--descrip-text,var(--jz-text-dim));cursor:pointer;");
+        lab.title = opt.title;
+        const cb = el("input", "width:18px;height:18px;accent-color:#f59e0b;cursor:pointer;");
+        cb.type = "checkbox";
+        cb.checked = (gp.cross_seg || CROSS_MIX) === opt.value;
+        cb.addEventListener("change", () => {
+            if (cb.checked) {
+                gp.cross_seg = opt.value;
+                crossCbs.forEach((x) => { if (x !== cb) x.checked = false; });
+                touch();
+            } else if (crossCbs.every((x) => !x.checked)) {
+                cb.checked = true;
+            }
+        });
+        lab.append(cb, el("span", "", opt.value));
+        crossRow.append(lab);
+        crossCbs.push(cb);
+    }
+    c.append(field("采样衔接", crossRow));
+    c.append(hint("整片一次混合＝全片一条去噪轨迹、窗口重叠区斜坡混合：曝光/色调/纹理最一致（推荐）。\n"
+        + "逐段因果衔接＝每段独立采样、段首钉上一段真实尾部 latent：动作最连续，但段间一致性全靠条件引导，\n"
+        + "且误差会逐段累积、每段多算一段重叠帧。手/姿势仍有回弹时再切这个。"));
 
     c.append(makeSectionTitle("二采放大"));
     c.append(field("二采放大方式", selectControl(
@@ -1319,17 +1376,15 @@ function renderDhGenPanel(c, s, d, node) {
         + "开关在「🎭 采样解码设置 → 二次采样」里；二采画布按参考图宽高比在执行时算，这里按 16:9 估算。"));
 
     // ── 身份锚定（原「🧿 人物锚定设置」全部并入本面板）──
-    const hint = (text) => el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));"
-        + "margin:-4px 0 10px 172px;line-height:1.7;white-space:pre-line;", text);
-
     c.append(makeSectionTitle("身份锚定"));
     c.append(field("锚定参考图编号", stepperControl(gp.anchor_ref, { min: 1, max: REF_MAX, step: 1 },
         (v) => { gp.anchor_ref = Math.round(v); touch(); })));
     c.append(hint("对应 Autogrow 的 ref_image_0..8 → 提示词里是 <Picture N>。\n"
         + "「分镜生成」模式下每段可在卡片里单独指定锚定图；没指定就用这里的值。"));
 
-    // 参考图锚定：三选一（方形勾选单选，与「空间分块」完全一致）
-    const ANCHOR_MODES = [ANCHOR_EVERY, ANCHOR_FIRST, ANCHOR_NONE];
+    // 参考图锚定：二选一（方形勾选单选，与「空间分块」完全一致）
+    // 「每窗口锚定」已废弃：它会把参考图钉在每个窗口起点 → 每 N 帧姿势被拽回参考姿态。
+    const ANCHOR_MODES = [ANCHOR_FIRST, ANCHOR_NONE];
     const anchorRow = el("div", "display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap;");
     const anchorCbs = [];
     for (const val of ANCHOR_MODES) {
@@ -1337,7 +1392,7 @@ function renderDhGenPanel(c, s, d, node) {
             + "color:var(--descrip-text,var(--jz-text-dim));cursor:pointer;");
         const cb = el("input", "width:18px;height:18px;accent-color:#f59e0b;cursor:pointer;");
         cb.type = "checkbox";
-        cb.checked = (gp.anchor || ANCHOR_EVERY) === val;
+        cb.checked = normAnchor(gp.anchor) === val;
         cb.addEventListener("change", () => {
             if (cb.checked) {
                 gp.anchor = val;
@@ -1352,8 +1407,9 @@ function renderDhGenPanel(c, s, d, node) {
         anchorCbs.push(cb);
     }
     c.append(field("参考图锚定", anchorRow));
-    c.append(hint("每窗口＝构图最稳（口播推荐）；仅首帧＝表演更自由（长片可能漂）；"
-        + "不锚定＝参考图只进文本编码器（A/B 用）"));
+    c.append(hint("仅首帧＝整片第 0 帧钉参考图（推荐，锁身份/构图起点）；"
+        + "不锚定＝参考图只进文本编码器（A/B 用）。\n"
+        + "后续每一段都靠「上一段真实尾部 latent」续接，不再钉参考图 → 手/姿势不会被拽回去。"));
 
     c.append(makeSectionTitle("口型"));
     c.append(field("音频引导", checkboxControl(!!gp.audio_guide,
@@ -1379,7 +1435,8 @@ function renderDhGenPanel(c, s, d, node) {
 
     c.append(makeSectionTitle("说明"));
     c.append(el("div", "font-size:12px;color:var(--descrip-text,var(--jz-text-dim));line-height:1.9;",
-        "· 段与段之间会自动用上一段的尾部 latent 钉引导（重叠帧数在上面「分段」里设），无需单独配置。\n"
+        "· 跨批（超显存才分批）一律把上一批真实尾部 latent 钉进下一批首帧 → 批与批之间动作连续。\n"
+        + "· 参考图只钉整片第 0 帧（避免每隔一段被拽回参考姿态）；身份恒由 <Picture N> 参考块提供。\n"
         + "· 音频始终用 noise_mask=0 锁死，成片直接使用源音频，口型逐字对齐。"));
 }
 

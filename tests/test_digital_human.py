@@ -308,11 +308,12 @@ class DigitalHumanPanelTest(unittest.TestCase):
         self.assertNotIn("const modeBox = el(", self.src)
 
     def test_anchor_modes_are_checkbox_radios(self):
-        """参考图锚定＝方形勾选单选（与「空间分块」一致），不再是三个大按钮。"""
-        self.assertIn("const ANCHOR_MODES = [ANCHOR_EVERY, ANCHOR_FIRST, ANCHOR_NONE];", self.src)
+        """参考图锚定＝方形勾选单选（与「空间分块」一致）；「每窗口锚定」已废弃。"""
+        self.assertIn("const ANCHOR_MODES = [ANCHOR_FIRST, ANCHOR_NONE];", self.src)
         self.assertIn("const anchorCbs = [];", self.src)
         self.assertIn("accent-color:#f59e0b", self.src)
-        self.assertNotIn('bigBoxGrid(\n        [ANCHOR_EVERY', self.src)
+        self.assertIn("cb.checked = normAnchor(gp.anchor) === val;", self.src)
+        self.assertNotIn('bigBoxGrid(\n        [ANCHOR_FIRST', self.src)
 
     def test_add_and_sub_work_by_row(self):
         """分镜模式：段数 = max(音频段数, 默认分块数) 后向上补成整排（一排 5 个），➕/➖ 都是一排。"""
@@ -440,9 +441,68 @@ class BatchPlanTest(unittest.TestCase):
             raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
 
     def test_short_audio_is_single_batch(self):
-        for frames in (124, 192, 362):
+        for frames in (124, 192, 340):
             self.assertEqual(self.DH._plan_batches(frames, 340), [(0, frames, 0, frames)])
 
+    def test_one_take_keeps_a_long_audio_in_one_batch(self):
+        """一镜到底：窗口已经在批内切好，30 / 60 / 120 秒都不该再按「音频总长」硬切批。"""
+        A = self.DH.align_frame_count
+        free, model = 24 * 1024 ** 3, 12 * 1024 ** 3      # 24G 卡装 12G 模型
+        for secs in (30, 60, 120):
+            total = A(int(round(secs * 24)))
+            cap = self.DH._long_take_cap_frames(480, 864, free_bytes=free, model_bytes=model)
+            self.assertGreaterEqual(cap, total, f"{secs} 秒不应切批（cap={cap} < {total}）")
+            self.assertEqual(self.DH._plan_batches(total, cap, self.DH.BATCH_OVERLAP),
+                             [(0, total, 0, total)], secs)
+
+    def test_cap_shrinks_with_canvas_and_vram(self):
+        """上限由显存预算反推：画布越大 / 可用显存越少 → 单批越短，但仍有可用下限。"""
+        free, model = 24 * 1024 ** 3, 12 * 1024 ** 3
+        cap_small = self.DH._long_take_cap_frames(480, 864, free_bytes=free, model_bytes=model)
+        cap_big = self.DH._long_take_cap_frames(1440, 2560, free_bytes=free, model_bytes=model)
+        self.assertGreater(cap_small, cap_big, "大画布的单批必须更短")
+        cap_tight = self.DH._long_take_cap_frames(
+            480, 864, free_bytes=24 * 1024 ** 3, model_bytes=23.9 * 1024 ** 3)
+        self.assertGreaterEqual(cap_tight, self.DH.LONG_TAKE_FRAMES_MIN)
+        self.assertLess(cap_tight, cap_small)
+        # 显存查不到 → 保守退回 LONG_TAKE_FRAMES_MAX
+        self.assertEqual(self.DH._long_take_cap_frames(480, 864, free_bytes=0),
+                         self.DH.LONG_TAKE_FRAMES_MAX)
+        for cap in (cap_small, cap_big, cap_tight, self.DH.LONG_TAKE_FRAMES_MAX):
+            self.assertEqual(cap % 17, 5, cap)
+
+    def test_long_take_batch_cap_is_used_by_execute(self):
+        src = _read("nodes_digital_human.py")
+        # 一镜到底：每批 = 一个窗口（分段时长），并受显存预算裁剪
+        self.assertIn("chunk = max(SEG_FRAMES_MIN, min(int(win_frames), int(long_cap)))", src)
+        self.assertIn("plan = _plan_batches(total, chunk, seam_overlap)", src)
+        self.assertNotIn("plan = _plan_batches(total, BATCH_FRAMES_MAX, seam_overlap)", src)
+
+    def test_reference_anchor_only_pins_the_first_window(self):
+        """参考图只钉整片/该批第 0 帧；后续窗口靠上一段真实尾部 latent。
+
+        这是「手放下又被举回去」的根因：每窗口钉参考图 = 每 N 帧把姿势拽回参考姿态。
+        """
+        src = _read("nodes_digital_human.py")
+        self.assertIn('keep_img = (gp["anchor"] != ANCHOR_NONE and i == 0 and tail is None)', src)
+        self.assertNotIn('keep_img = (tail is None or i > 0)', src)
+
+    def test_legacy_anchor_mode_migrates(self):
+        """老工作流里的「每窗口锚定参考图」必须迁移到「仅首帧锚定」。"""
+        self.assertEqual(self.DH._norm_anchor("每窗口锚定参考图"), self.DH.ANCHOR_FIRST)
+        self.assertEqual(self.DH._norm_anchor("仅首帧锚定"), self.DH.ANCHOR_FIRST)
+        self.assertEqual(self.DH._norm_anchor("不锚定"), self.DH.ANCHOR_NONE)
+        self.assertEqual(self.DH._norm_anchor(None), self.DH.ANCHOR_FIRST)
+        cfg = self.DH._parse_dh_settings('{"gen_params": {"anchor": "每窗口锚定参考图"}}')
+        self.assertEqual(cfg["gen_params"]["anchor"], self.DH.ANCHOR_FIRST)
+        self.assertEqual(self.DH._DH_DEFAULTS["gen_params"]["anchor"], self.DH.ANCHOR_FIRST)
+
+    def test_overlap_head_frames_are_dropped_after_decode(self):
+        """段首那段「上一段尾部」必须解码后裁掉，否则每段会重复 22 帧、且音画错位。"""
+        src = _read("nodes_digital_human.py")
+        self.assertIn("skip = max(0, int(head) - start)", src)
+        self.assertIn("[skip:skip + n]", src)
+        self.assertIn("src_start = pos + out_at", src)
     def test_zero_disables_batching(self):
         total = 4340
         self.assertEqual(self.DH._plan_batches(total, 0), [(0, total, 0, total)])
@@ -463,6 +523,8 @@ class BatchPlanTest(unittest.TestCase):
                     if head:
                         self.assertEqual(gen - head, out, (total, cap))
                     pos += out
+                if len(plan) > 1:
+                    self.assertLessEqual(plan[0][1], cap, (total, cap))
 
     def test_batches_are_never_tiny(self):
         """均分之后尾批不该只剩几十帧（那等于白起一次采样）。"""
@@ -470,14 +532,32 @@ class BatchPlanTest(unittest.TestCase):
         self.assertGreaterEqual(min(o for *_x, o in plan), 124)
 
     def test_batch_audio_slice_uses_token_clock(self):
-        """每段的音频片按「重叠帧 → token」的整数索引切，避免逐段重编码累积偏差。"""
+        """每段的音频片按「该段在整片里的源帧位置 → token」切，避免逐段重编码累积偏差。"""
         import torch
         W = _load("h3_windows")
-        gen, head = 345, 22
+        gen, start = 345, 168
         full = torch.arange(W.audio_tokens(2000), dtype=torch.float32).reshape(1, 1, 1, -1)
-        seg = self.DH._batch_audio_latent(full, gen, head)
+        seg = self.DH._batch_audio_latent(full, gen, start)
         self.assertEqual(int(seg.shape[-1]), W.audio_tokens(gen))
-        self.assertEqual(float(seg[0, 0, 0, 0]), float(round(head * 5.0 / 3.0)))
+        self.assertEqual(float(seg[0, 0, 0, 0]), float(round(start * W.AUDIO_PER_FRAME)))
+
+    def test_each_segment_gets_its_own_audio_slice(self):
+        """回归：第 2 段起必须拿到「本段位置」的音频，不能一直从 0 开始（口型会全错）。"""
+        import torch
+        W = _load("h3_windows")
+        full = torch.arange(W.audio_tokens(4000), dtype=torch.float32).reshape(1, 1, 1, -1)
+        total = self.DH.align_frame_count(30 * 24)
+        plan = self.DH._plan_batches(total, 124, 22)
+        self.assertGreater(len(plan), 2)
+        firsts = []
+        for pos, gen, head, _out in plan:
+            seg = self.DH._batch_audio_latent(full, gen, pos - head)
+            firsts.append(float(seg[0, 0, 0, 0]))
+        # 每段的音频起点必须严格递增，且与「生成范围起始源帧」一一对应
+        self.assertEqual(firsts, sorted(firsts))
+        self.assertEqual(len(set(firsts)), len(firsts), f"有重复的音频起点：{firsts}")
+        for (pos, gen, head, _out), got in zip(plan, firsts):
+            self.assertAlmostEqual(got, round((pos - head) * W.AUDIO_PER_FRAME), delta=1.0)
 
 
 class SegmentSettingsTest(unittest.TestCase):
@@ -776,6 +856,56 @@ class SaveSegmentsTest(unittest.TestCase):
         self.assertIn("settings.save || (settings.save = { segments: false })", self.src)
         # prune 必须保留 save 组，否则保存后勾选会丢
         self.assertIn("out.save[k] = !!s.save?.[k];", self.src)
+
+
+class CrossSegModeTest(unittest.TestCase):
+    """段间采样方式：默认「整片一次混合」，可选「逐段因果衔接」。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.DH = _load("nodes_digital_human")
+        if cls.DH is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+        cls.src = _read(os.path.join("js", "digital_human.js"))
+        cls.py = _read("nodes_digital_human.py")
+
+    def test_default_is_one_shot_mix(self):
+        self.assertEqual(self.DH.CROSS_MIX, "整片一次混合")
+        self.assertEqual(self.DH.CROSS_SEQ, "逐段因果衔接")
+        self.assertEqual(self.DH._DH_DEFAULTS["gen_params"]["cross_seg"], self.DH.CROSS_MIX)
+        cfg = self.DH._parse_dh_settings("")
+        self.assertEqual(cfg["gen_params"]["cross_seg"], self.DH.CROSS_MIX)
+        self.assertIn("cross_seg: CROSS_MIX", self.src)
+
+    def test_parse_reads_switch_and_rejects_junk(self):
+        cfg = self.DH._parse_dh_settings('{"gen_params": {"cross_seg": "逐段因果衔接"}}')
+        self.assertEqual(cfg["gen_params"]["cross_seg"], self.DH.CROSS_SEQ)
+        cfg = self.DH._parse_dh_settings('{"gen_params": {"cross_seg": "瞎写的"}}')
+        self.assertEqual(cfg["gen_params"]["cross_seg"], self.DH.CROSS_MIX)
+
+    def test_mix_mode_keeps_whole_take_in_one_batch(self):
+        """整片一次混合：30 秒必须只分 1 批（窗口在批内混合），不再逐段切。"""
+        A = self.DH.align_frame_count
+        total = A(30 * 24)
+        cap = self.DH._long_take_cap_frames(
+            480, 864, free_bytes=24 * 1024 ** 3, model_bytes=12 * 1024 ** 3)
+        plan = self.DH._plan_batches(total, cap, self.DH.BATCH_OVERLAP)
+        self.assertEqual(plan, [(0, total, 0, total)])
+
+    def test_seq_mode_uses_one_window_per_batch(self):
+        """逐段因果衔接：每批 = 一个窗口（分段时长）。"""
+        py = self.py
+        self.assertIn("if gp[\"cross_seg\"] == CROSS_SEQ:", py)
+        self.assertIn("chunk = max(SEG_FRAMES_MIN, min(int(win_frames), int(long_cap)))", py)
+        self.assertIn("chunk = int(long_cap)", py)
+        self.assertIn("plan = _plan_batches(total, chunk, seam_overlap)", py)
+
+    def test_panel_exposes_switch(self):
+        self.assertIn("const CROSS_MODES = [", self.src)
+        self.assertIn("c.append(field(\"采样衔接\", crossRow));", self.src)
+        self.assertIn('makeSectionTitle("段间采样方式")', self.src)
+        # 方案行要能看出当前用的是哪种
+        self.assertIn('gp.cross_seg === CROSS_SEQ ? "逐段衔接" : "整片混合"', self.src)
 
 
 if __name__ == "__main__":
