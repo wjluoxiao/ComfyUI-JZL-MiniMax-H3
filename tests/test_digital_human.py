@@ -799,12 +799,16 @@ class DefaultPromptTest(unittest.TestCase):
         self.assertIsNone(re.search(r"\d+:\d{2}", text))
 
     def test_prompt_buttons_on_node_surface(self):
-        """提示词框右上角要有「默认文本」「复制文本」两个按钮。"""
+        """提示词框右上角要有「默认文本」「复制文本」两个按钮（橙色边框，深色框里才看得见）。"""
         self.assertIn('mkPromptBtn("默认文本"', self.src)
         self.assertIn('mkPromptBtn("复制文本"', self.src)
         self.assertIn("promptHead.append(btnDefault, btnCopy);", self.src)
         self.assertIn("if (pw) setWidgetValue(pw, DH_DEFAULT_PROMPT);", self.src)
         self.assertIn("navigator.clipboard", self.src)
+        # 细橙色描边 + 白色文字（橙色 = 面板勾选框同色 #f59e0b，1px 不厚重）
+        self.assertIn("border:1px solid #f59e0b;", self.src)
+        self.assertIn('color:var(--jz-text-strong, #f0f0f5);font-size:11px', self.src)
+        self.assertNotIn("border:1.5px solid #f59e0b;", self.src)
 
     def test_js_default_prompt_matches_backend(self):
         """面板里显示的就是后端真正采样的那份 —— 两份必须逐字一致。"""

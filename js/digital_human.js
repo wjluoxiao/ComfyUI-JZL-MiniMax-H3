@@ -592,15 +592,25 @@ function buildNodePanel(node) {
         + "color:var(--jz-text-strong, #f0f0f5);", "📝 提示词"));
     promptHead.appendChild(el("div", "flex:1 1 auto;"));
     const mkPromptBtn = (text, title) => {
+        // 细橙色描边 + 白色文字：贴在深色框里一眼能看见，但不厚重
         const b = el("button", "height:20px;padding:0 8px;border-radius:4px;"
-            + "border:1px solid var(--jz-border, #3a3a42);"
+            + "border:1px solid #f59e0b;"
             + "background:var(--jz-float, var(--jz-bg-raise, #2b2b31));"
-            + "color:var(--jz-text, #d8d8de);font-size:11px;cursor:pointer;"
+            + "color:var(--jz-text-strong, #f0f0f5);font-size:11px;cursor:pointer;"
             + "line-height:1;white-space:nowrap;", text);
         b.type = "button";
         if (title) b.title = title;
         b.addEventListener("pointerdown", (e) => e.stopPropagation());
         b.addEventListener("mousedown", (e) => e.stopPropagation());
+        b.addEventListener("mouseenter", () => {
+            b.style.background = "rgba(245,158,11,.16)";
+            b.style.borderColor = "#ffc247";
+        });
+        b.addEventListener("mouseleave", () => {
+            b.style.background = "var(--jz-float, var(--jz-bg-raise, #2b2b31))";
+            b.style.borderColor = "#f59e0b";
+        });
+        return b;
         return b;
     };
     const btnDefault = mkPromptBtn("默认文本", "把提示词恢复成默认的六段式口播模板（会覆盖当前内容）");
