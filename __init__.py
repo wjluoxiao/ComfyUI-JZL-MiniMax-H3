@@ -110,6 +110,9 @@ _JZL_IMPORT_GROUPS = (
     )),
     ("数字人/MV", False, (
         (".nodes_digital_human", ("JZL_MiniMaxDigitalHuman",)),
+        # 🧪 「口播 / MV」节点的独立复刻版：改它的代码做新功能试验，不影响正式节点
+        #    （整文件复制，常量/类名/前端全部独立，零共享）
+        (".nodes_digital_human_segment", ("JZL_MiniMaxDigitalHumanSegment",)),
     )),
     ("音乐", False, (
         (".nodes_music", ("JZL_MiniMaxMusicCaption", "JZL_MiniMaxMusicCaptionDuet")),
@@ -291,6 +294,7 @@ _JZL_NODE_TABLE = (
     ("JZL_MiniMaxCharacterSwap", "JZL - 🎭 MiniMax-H3人物替换"),
     ("JZL_MiniMaxVideoEdit", "JZL - 🎭 MiniMax-H3视频编辑"),
     ("JZL_MiniMaxDigitalHuman", "JZL - 🧑‍🎤 MiniMax-H3 数字人（口播 / MV）"),
+    ("JZL_MiniMaxDigitalHumanSegment", "JZL - 🧑‍🎤 MiniMax-H3 数字人（分段）"),
     ("JZL_MiniMaxAssetManagerShortDrama", "JZL - 🤖 MiniMax-H3短剧导演台"),
     ("JZL_MiniMaxAssetManagerShortDramaCreator", "JZL - 🤖 MiniMax-H3短剧创作"),
     ("JZL_MiniMaxAssetManagerMini", "JZL - 🤖 MiniMax-H3短剧导演台Mini"),
@@ -509,6 +513,58 @@ async def jzl_audio_list(request):
         return web.json_response({"files": list_input_audios()})
     except Exception as exc:
         return web.json_response({"files": [], "error": str(exc)})
+
+
+@PromptServer.instance.routes.post("/jzl/dh_auto_cuts")
+async def jzl_dh_auto_cuts(request):
+    """静音检测驱动的自动分段切点（数字人「分段」节点的分镜卡片用）。
+
+    入参 JSON：{file, start?, duration?, min?, max?}；返回
+    {ok, cuts:[帧...], segments:[{start, frames, seconds}...], total}。
+    切点全部落在模型帧网格（≡5 mod 17），段长被夹在 min~max 秒之间。
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid json"}, status=400)
+    try:
+        from .nodes_digital_human_segment import (
+            load_audio_any, slice_audio_time, plan_auto_cuts,
+            SEG_CARD_MIN_SECONDS, SEG_CARD_MAX_SECONDS, VIDEO_FPS,
+            align_frame_count)
+        data = data or {}
+        name = str(data.get("file") or "").strip()
+        if not name:
+            return web.json_response({"ok": False, "error": "缺少音频文件"}, status=400)
+        start = max(0.0, float(data.get("start") or 0.0))
+        dur = data.get("duration")
+        dur = None if dur in (None, "", 0) else max(0.1, float(dur))
+        lo = float(data.get("min") or 5.0)
+        hi = float(data.get("max") or 12.0)
+        lo = max(SEG_CARD_MIN_SECONDS, min(lo, SEG_CARD_MAX_SECONDS))
+        hi = max(SEG_CARD_MIN_SECONDS, min(hi, SEG_CARD_MAX_SECONDS))
+        if hi < lo:
+            lo, hi = hi, lo
+
+        got = slice_audio_time(load_audio_any(name), start, dur or 0.0)
+        wf = got.get("waveform")
+        sr = int(got.get("sample_rate") or 0)
+        if wf is None or sr <= 0:
+            return web.json_response({"ok": False, "error": "音频解码失败"}, status=500)
+        seconds = float(wf.shape[-1]) / float(sr)
+        total = align_frame_count(max(5, int(round(seconds * VIDEO_FPS))))
+        cuts = plan_auto_cuts(wf, sr, total, lo, hi)
+        segs = [{
+            "start": int(cuts[i]),
+            "frames": int(cuts[i + 1] - cuts[i]),
+            "seconds": round(float(cuts[i + 1] - cuts[i]) / float(VIDEO_FPS), 2),
+        } for i in range(len(cuts) - 1)]
+        return web.json_response({"ok": True, "cuts": [int(c) for c in cuts],
+                                  "segments": segs, "total": int(total),
+                                  "min": lo, "max": hi})
+    except Exception as exc:
+        return web.json_response({"ok": False, "error": f"自动分段失败：{exc}"},
+                                 status=500)
 
 
 @PromptServer.instance.routes.post("/jzl/audio_waveform")

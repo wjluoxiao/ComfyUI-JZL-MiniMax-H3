@@ -6,6 +6,7 @@
 
 import importlib
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -921,5 +922,489 @@ class CrossSegModeTest(unittest.TestCase):
         self.assertIn('gp.cross_seg === CROSS_SEQ ? "逐段衔接" : "整片混合"', self.src)
 
 
+class SegmentCloneTest(unittest.TestCase):
+    """「数字人（分段）」= 「口播 / MV」的独立复刻版：改它不会影响正式节点。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.DH = _load("nodes_digital_human")
+        cls.SEG = _load("nodes_digital_human_segment")
+        if cls.DH is None or cls.SEG is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+        cls.orig_py = _read("nodes_digital_human.py")
+        cls.seg_py = _read("nodes_digital_human_segment.py")
+        cls.orig_js = _read(os.path.join("js", "digital_human.js"))
+        cls.seg_js = _read(os.path.join("js", "digital_human_segment.js"))
+        cls.init_src = _read("__init__.py")
+
+    def test_registered_as_its_own_node(self):
+        self.assertIn('(".nodes_digital_human_segment", ("JZL_MiniMaxDigitalHumanSegment",))',
+                      self.init_src)
+        self.assertIn('("JZL_MiniMaxDigitalHumanSegment", "JZL - 🧑‍🎤 MiniMax-H3 数字人（分段）")',
+                      self.init_src)
+        # 原节点注册项必须原样保留
+        self.assertIn('(".nodes_digital_human", ("JZL_MiniMaxDigitalHuman",))', self.init_src)
+
+    def test_identity_is_distinct(self):
+        self.assertEqual(self.SEG.TAG, "数字人分段")
+        self.assertNotEqual(self.SEG.TAG, self.DH.TAG)
+        self.assertNotEqual(self.SEG.DEFAULT_OUT_PREFIX, self.DH.DEFAULT_OUT_PREFIX)
+        schema = self.SEG.JZL_MiniMaxDigitalHumanSegment.define_schema()
+        self.assertEqual(schema.node_id, "JZL_MiniMaxDigitalHumanSegment")
+        self.assertIn("（分段）", schema.display_name)
+        # 原节点的类/前缀不能被改动
+        self.assertEqual(self.DH.TAG, "数字人")
+        self.assertEqual(self.DH.JZL_MiniMaxDigitalHuman.define_schema().node_id,
+                         "JZL_MiniMaxDigitalHuman")
+
+    def test_frontend_registers_separately(self):
+        self.assertIn('const NODE_TYPE = "JZL_MiniMaxDigitalHumanSegment";', self.seg_js)
+        self.assertIn('const PANEL_WIDGET = "jzl_dh_seg_panel";', self.seg_js)
+        self.assertIn('name: "JZL.DigitalHumanSegment.Panel"', self.seg_js)
+        # 原前端保持不变
+        self.assertIn('const NODE_TYPE = "JZL_MiniMaxDigitalHuman";', self.orig_js)
+        self.assertIn('name: "JZL.DigitalHuman.Panel"', self.orig_js)
+
+    def test_clone_is_self_contained(self):
+        """复刻版必须自带完整实现（提示词/默认配置/采样常量），不依赖原模块的符号。"""
+        for name in ("DEFAULT_PROMPT", "_DH_DEFAULTS", "BATCH_OVERLAP",
+                     "LONG_TAKE_FRAMES_MAX", "BATCH_FRAMES_MAX"):
+            self.assertTrue(hasattr(self.SEG, name), name)
+        self.assertIn("===H3_PROMPT===", self.SEG.DEFAULT_PROMPT)
+        for needle in ("subject_definitions:", "summary:", "retention_analysis:",
+                       "detailed_description:", "overall_soundscape:", "non_diegetic_music:"):
+            self.assertIn(needle, self.SEG.DEFAULT_PROMPT, needle)
+        # 前端同样自带一份默认提示词（可独立改动）
+        self.assertIn("const DH_DEFAULT_PROMPT = [", self.seg_js)
+        self.assertIn('makeSectionTitle("段间采样方式")', self.seg_js)
+
+    def test_clone_does_not_import_the_original_module(self):
+        """独立复刻：后端不许 import 原模块，否则改一个会牵连另一个。"""
+        self.assertNotIn("nodes_digital_human import", self.seg_py)
+        self.assertNotIn("from .nodes_digital_human", self.seg_py)
+
+
+class SegmentCardTest(unittest.TestCase):
+    """分段节点专属：卡片时长 4~20 秒、锚定图删除、首尾帧图、三段式提示词。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.DH = _load("nodes_digital_human")
+        cls.SEG = _load("nodes_digital_human_segment")
+        if cls.DH is None or cls.SEG is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+        cls.js = _read(os.path.join("js", "digital_human_segment.js"))
+        cls.py = _read("nodes_digital_human_segment.py")
+
+    def test_card_limits_are_4_to_20_seconds(self):
+        """卡片时长恒在 4~20 秒（第 0 段 ≡5 mod 17，其余 ≡0 mod 17）。"""
+        self.assertEqual(self.SEG.SEG_CARD_MIN_SECONDS, 4.0)
+        self.assertEqual(self.SEG.SEG_CARD_MAX_SECONDS, 20.0)
+        lo0, hi0 = self.SEG._seg_out_limits(0, 22)
+        lo1, hi1 = self.SEG._seg_out_limits(1, 22)
+        self.assertEqual((lo0 % 17, hi0 % 17), (5, 5))
+        self.assertEqual((lo1 % 17, hi1 % 17), (0, 0))
+        for lo in (lo0, lo1):
+            self.assertGreaterEqual(lo / 24.0, 4.0, lo)
+            self.assertLess(lo / 24.0, 4.0 + 1.0, lo)
+        for hi in (hi0, hi1):
+            self.assertLessEqual(hi / 24.0, 20.0, hi)
+            self.assertGreater(hi / 24.0, 19.0, hi)
+
+    def test_snap_out_clamps_into_range(self):
+        lo0, hi0 = self.SEG._seg_out_limits(0, 22)
+        lo1, hi1 = self.SEG._seg_out_limits(1, 22)
+        self.assertEqual(self.SEG._snap_out(1, 0, 22), lo0)          # 1 帧 → 抬到下限
+        self.assertEqual(self.SEG._snap_out(9999, 0, 22), hi0)       # 超长 → 压到上限
+        self.assertEqual(self.SEG._snap_out(1, 1, 22), lo1)
+        self.assertEqual(self.SEG._snap_out(9999, 1, 22), hi1)
+        self.assertEqual(self.SEG._snap_out(124, 0, 22), 124)
+
+    def test_js_has_matching_card_limits(self):
+        self.assertIn("const CARD_MIN_SEC = 4;", self.js)
+        self.assertIn("const CARD_MAX_SEC = 20;", self.js)
+        self.assertIn("function cardLimits(index)", self.js)
+        # 秒数显示两位小数
+        self.assertIn("toFixed(2)", self.js)
+
+    def test_anchor_removed_from_cards(self):
+        """卡片编辑窗里不许再有「锚定图」下拉；图片槽位只剩一张「参考图」。"""
+        self.assertNotIn("const rowRef = mkRow(\"锚定图\")", self.js)
+        self.assertNotIn("selRef", self.js)
+        self.assertIn("function refImageCard(path, onChanged)", self.js)
+        self.assertIn('"参考图"', self.js)
+        # 尾帧图已从界面移除
+        self.assertNotIn('frameImageCard(node, "尾帧图"', self.js)
+        self.assertNotIn('mkArea("尾帧图', self.js)
+
+    def test_editor_has_autosave_and_zoom_rows(self):
+        """卡片编辑窗底部要有自动保存 + 字号 A−/A+ + 界面 −/+（与设置弹窗同款）。"""
+        self.assertIn("const autoRow = el(\"label\"", self.js)
+        self.assertIn('el("span", "", "自动保存")', self.js)
+        self.assertIn("const zoomRow = jzlBuildZoomRow(dialog);", self.js)
+        self.assertIn("const uiRow = jzlBuildUIRow(dialog);", self.js)
+        self.assertIn("jzlBindUIWheel(dialog);", self.js)
+        # 共用控件必须是导出的
+        am = _read(os.path.join("js", "asset_manager.js"))
+        self.assertIn("export function jzlBuildZoomRow(", am)
+        self.assertIn("export function jzlBuildUIRow(", am)
+
+    def test_prompt_autosaves_immediately(self):
+        """提示词改成自动保存：改动即写回 segment_settings（不再依赖点保存）。"""
+        self.assertIn("function scheduleSave()", self.js)
+        self.assertIn("if (!segAutoSaveOn()) return;", self.js)
+        self.assertIn("saveTimer = setTimeout(commit, 350);", self.js)
+        self.assertIn("flushSave()", self.js)
+
+    def test_reference_image_survives_segment_rebuild(self):
+        """ensureAutoSegments 重建段数组时必须保留参考图（否则一改音频图就丢）。"""
+        self.assertIn('first: cur[i]?.first ?? "",', self.js)
+        self.assertIn('last: cur[i]?.last ?? "",', self.js)
+
+    def test_three_areas_fill_with_2_3_1(self):
+        """三个提示词框铺满剩余高度，比例严格 2:3:1（标签做成框内角标，不占高度）。"""
+        self.assertIn('mkArea("上框：subject_definitions', self.js)
+        self.assertIn("sec0.top, 2)", self.js)
+        self.assertIn("sec0.mid, 3)", self.js)
+        self.assertIn("sec0.bottom, 1)", self.js)
+        self.assertIn("position:relative;display:flex;", self.js)
+        self.assertIn("padding:16px 8px 6px;", self.js)
+
+    def test_seconds_show_two_decimals_and_match_frames(self):
+        """时长框固定两位小数，且显示值 = 帧数换算值（步进 17/24=0.70833… 不能写成一长串）。"""
+        self.assertIn("const normalizeView = () => {", self.js)
+        self.assertIn("inSec.value = secTxt;", self.js)
+        self.assertIn('const secTxt = (want / FPS).toFixed(2);', self.js)
+        self.assertIn("for (const c of [secCtl.ctl, frameCtl.ctl]) c.addEventListener(\"change\", normalizeView);", self.js)
+
+    def test_full_preview_uses_original_not_thumbnail(self):
+        """点缩略图看大图必须走 /jzl/asset_full（原图）；/jzl/asset_preview 只是 256 缩略图。"""
+        self.assertIn("function openImageFullView(path)", self.js)
+        self.assertIn("/jzl/asset_full?path=", self.js)
+        # 缩略图仍然只用 asset_preview
+        self.assertIn("/jzl/asset_preview?path=", self.js)
+        # 大图分支不能再指向 preview
+        m = re.search(r"function openImageFullView\(path\) \{(.*?)\n\}", self.js, re.S)
+        self.assertIsNotNone(m, "openImageFullView 不见了")
+        self.assertIn("asset_full", m.group(1))
+        self.assertNotIn("asset_preview", m.group(1))
+
+    def test_top_row_is_square_image_plus_rows(self):
+        """顶部：左边正方形参考图（恒 104×104），右边四行（时长 / 帧数 / 本段音频 / 四个按钮）。"""
+        self.assertIn("const TOP_H = 104;", self.js)
+        self.assertIn("`flex:0 0 auto;width:${TOP_H}px;height:${TOP_H}px;`", self.js)
+        # 图片不许被右侧的长列拉高：顶部行 align-items:flex-start，右列自己往下长
+        self.assertIn("display:flex;align-items:flex-start;gap:10px;flex:0 0 auto;", self.js)
+        self.assertIn('"flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px;"', self.js)
+        # 音频行夹在「帧数」和「四个按钮」之间
+        i_frame = self.js.index("rightCol.appendChild(rowFrame);")
+        i_audio = self.js.index("rightCol.appendChild(audioRow);")
+        i_btn = self.js.index("rightCol.append(btnRow);")
+        self.assertLess(i_frame, i_audio)
+        self.assertLess(i_audio, i_btn)
+
+    def test_segments_carry_first_and_last_frames(self):
+        segs = self.SEG._parse_segment_settings(
+            '{"segments":[{"frames":243,"prompt":"p","ref":1,'
+            '"first":"jzl/image/a.png","last":"jzl/image/b.png"}]}')
+        self.assertEqual(segs[0]["first"], "jzl/image/a.png")
+        self.assertEqual(segs[0]["last"], "jzl/image/b.png")
+        plan = self.SEG._normalize_segments(segs, self.SEG.align_frame_count(20 * 24), 22, "共用", 1)
+        self.assertEqual(len(plan[0]), 8)
+        self.assertEqual(plan[0][6], "jzl/image/a.png")
+        self.assertEqual(plan[0][7], "jzl/image/b.png")
+
+    def test_split_segment_keeps_first_on_head_last_on_tail(self):
+        """超长段被拆开时：首帧只给第一个子段、尾帧只给最后一个子段。"""
+        segs = [{"frames": 2000, "prompt": "p", "ref": 1,
+                 "first": "a.png", "last": "b.png"}]
+        plan = self.SEG._normalize_segments(segs, self.SEG.align_frame_count(2000), 22, "共用", 1)
+        self.assertGreater(len(plan), 1)
+        self.assertEqual(plan[0][6], "a.png")
+        self.assertEqual(plan[-1][7], "b.png")
+        self.assertTrue(all(p[6] == "" for p in plan[1:]))
+        self.assertTrue(all(p[7] == "" for p in plan[:-1]))
+
+    def test_prompt_is_split_into_three_boxes(self):
+        """六段式 split 成 上(3段)/中(1段)/下(2段)，且能原样拼回。"""
+        self.assertIn("function promptSections(full)", self.js)
+        self.assertIn("function joinSections(sec)", self.js)
+        self.assertIn('PROMPT_SPLIT_KEYS = ["detailed_description:", "overall_soundscape:"]', self.js)
+        for label in ("上框：subject_definitions / summary / retention_analysis",
+                      "中框：detailed_description（含 [Shot 1]）",
+                      "下框：overall_soundscape / non_diegetic_music"):
+            self.assertIn(label, self.js)
+        for btn in ("默认口播文本", "默认剧情文本", "导入自定文本", "复制文本内容"):
+            self.assertIn(btn, self.js)
+
+    def test_window_cond_supports_last_frame_anchor(self):
+        """尾帧图走 minimax_keyframes 的第二个 keyframe（窗口内索引）。"""
+        self.assertIn("last_latent=None, last_index=0", self.py)
+        self.assertIn('keyframes.append({"resolved_frame_index": int(last_index), "latent": last_latent})', self.py)
+        self.assertIn("local = int(gen_len) - 1 - int(w.frame_start)", self.py)
+
+    def test_cut_mode_prefers_frame_images_over_ref_anchor(self):
+        """有首帧/尾帧图时不再钉参考图（锚定图功能在分镜模式下已删除）。"""
+        self.assertIn("use_frames = (first_lat is not None) or (last_lat is not None)", self.py)
+        self.assertIn('anchor_lat = None if (not anchor_allowed or use_frames) else _anchor_of(seg_ref, cw, ch)', self.py)
+        self.assertIn("win_tail = None if win_first is not None else (tail if i == 0 else None)", self.py)
+
+    def test_cut_mode_uses_card_image_as_picture_1(self):
+        """分镜生成：每段用自己卡片的参考图当 <Picture 1>，不用节点端口的 ref_images。"""
+        py = self.py
+        # 参考块编码支持覆盖图片列表
+        self.assertIn("def _encode_refs_at(cw, ch, length, imgs_override=None, prompt=None):", py)
+        self.assertIn("ref_images=(imgs if imgs_override is None else imgs_override),", py)
+        # 按段取参考块（带缓存 + 回退）
+        self.assertIn("def _refs_for_seg(seg_img, cw, ch, length, prompt=None):", py)
+        self.assertIn("if specs is None:", py)
+        self.assertIn("got = (_encode_refs_at(cw, ch, length, imgs_override=[img], prompt=prompt),", py)
+        self.assertIn('"端口图（卡片无图）"', py)
+        # 段循环里用按段参考块
+        self.assertIn("seg_ref_items, seg_ref_blocks = ref_items, ref_blocks", py)
+        self.assertIn("(seg_ref_items, seg_ref_blocks), ref_src = _refs_for_seg(", py)
+        self.assertIn("seg_first, width, height, gen_len, prompt=seg_prompt)", py)
+        self.assertIn("gen_len, width, height, seg_ref_items, seg_ref_blocks, tag_b,", py)
+        # 二采同样按段重编码
+        self.assertIn("(ri2, rb2), _src2 = _refs_for_seg(", py)
+        self.assertIn("seg_first, sec_w, sec_h, gen_len, prompt=seg_prompt)", py)
+
+    def test_card_image_only_is_enough_in_cut_mode(self):
+        """只给卡片图、不接端口图，分镜生成也不能因为「没有参考图」直接报错。"""
+        py = self.py
+        # 旧的「一进来就 raise」已去掉：画布改以「端口图 → 第一张卡片图」为准
+        self.assertNotIn('        if not imgs:\n            raise ValueError("必须接至少 1 张参考图', py)
+        self.assertIn('_canvas_ref = imgs[0] if imgs else _first_card_img', py)
+        # 分镜生成且没端口图时跳过全局参考块编码
+        self.assertIn("if imgs or vids or auds or not cut_mode:", py)
+        # 没有端口图时锚定图安全返回 None
+        self.assertIn("        def _anchor_of(idx, cw, ch):\n            if not imgs:\n                return None", py)
+
+    def test_each_segment_reports_audio_alignment(self):
+        """每段日志都要写出音频 token / 落盘时间，方便核对音画对齐。"""
+        self.assertIn("音画对齐：音频 token", self.py)
+        self.assertIn('_a0 = int(round((int(pos) - int(head)) * _win.AUDIO_PER_FRAME))', self.py)
+
+    def test_card_subtitle_shows_reference_image(self):
+        self.assertIn('const frameTxt = seg.first ? "参考图" : "⚠ 无参考图";', self.js)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class SegmentAutoCutTest(unittest.TestCase):
+    """自动分段：静音切点必须落在模型帧网格上、段长落在给定范围、覆盖整片。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.SEG = _load("nodes_digital_human_segment")
+        if cls.SEG is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+        cls.js = _read(os.path.join("js", "digital_human_segment.js"))
+        cls.py = _read("nodes_digital_human_segment.py")
+        cls.init = _read("__init__.py")
+
+    def _cuts(self, seconds, min_sec=5.0, max_sec=12.0):
+        import torch
+        sr = 24000
+        total = self.SEG.align_frame_count(int(round(seconds * 24)))
+        n = total * (sr // 24)
+        # 每 1.2 秒说话、0.4 秒静音交替
+        t = torch.arange(n, dtype=torch.float32) / sr
+        phase = torch.remainder(t, 1.6)
+        wav = torch.where(phase < 1.2, torch.sin(t * 220.0) * 0.5,
+                          torch.zeros_like(t)).unsqueeze(0).unsqueeze(0)
+        return total, self.SEG.plan_auto_cuts(wav, sr, total, min_sec, max_sec)
+
+    def test_cuts_cover_whole_timeline(self):
+        total, cuts = self._cuts(41.0)
+        self.assertEqual(cuts[0], 0)
+        self.assertEqual(cuts[-1], total)
+        self.assertEqual(cuts, sorted(cuts))
+        self.assertGreater(len(cuts), 3)
+
+    def test_cuts_snap_to_model_grid(self):
+        """切点必须 ≡5 (mod 17)：否则每段落盘帧数对不上，音画会整体漂移。"""
+        total, cuts = self._cuts(41.0)
+        for c in cuts[1:-1]:
+            self.assertEqual(c % 17, 5, c)
+
+    def test_segment_lengths_respect_range(self):
+        total, cuts = self._cuts(60.0, 5.0, 12.0)
+        for a, b in zip(cuts, cuts[1:]):
+            sec = (b - a) / 24.0
+            self.assertGreaterEqual(sec, 4.0, (a, b))
+            self.assertLessEqual(sec, 20.0, (a, b))
+
+    def test_short_audio_is_single_segment(self):
+        total, cuts = self._cuts(3.0)
+        self.assertEqual(cuts, [0, total])
+
+    def test_silence_midpoints_prefer_pauses(self):
+        rms = [0.0] * 10 + [1.0] * 20 + [0.0] * 10 + [1.0] * 20
+        mids = self.SEG._silence_midpoints(rms)
+        self.assertTrue(any(15 <= m <= 35 for m in mids), mids)
+
+    def test_settings_defaults_exist(self):
+        d = self.SEG._DH_DEFAULTS["gen_params"]
+        self.assertIn("auto_cut", d)
+        self.assertFalse(d["auto_cut"])
+        self.assertEqual((d["auto_cut_min"], d["auto_cut_max"]), (5.0, 12.0))
+        self.assertIn("auto_cut: false,", self.js)
+        self.assertIn("auto_cut_min: 5.0,", self.js)
+        self.assertIn("auto_cut_max: 12.0,", self.js)
+
+    def test_route_and_frontend_wiring(self):
+        self.assertIn('@PromptServer.instance.routes.post("/jzl/dh_auto_cuts")', self.init)
+        self.assertIn("def jzl_dh_auto_cuts(request):", self.init)
+        self.assertIn("plan_auto_cuts(", self.init)
+        self.assertIn('api.fetchApi("/jzl/dh_auto_cuts"', self.js)
+        self.assertIn("function applyAutoCuts(node)", self.js)
+        self.assertIn("function scheduleAutoCuts(node)", self.js)
+        # 自动分段开启时不再按「每段时长」硬排卡片
+        self.assertIn("if ((gp.mode || MODE_LONG) === MODE_CUT && gp.auto_cut) {", self.js)
+
+    def test_execute_uses_plan_auto_cuts_in_cut_mode(self):
+        self.assertIn("if gp[\"auto_cut\"]:", self.py)
+        self.assertIn("cuts = plan_auto_cuts(wf, sr, total, _lo, _hi, overlap=seam_overlap)", self.py)
+        self.assertIn("auto_specs.append({", self.py)
+
+
+class SegmentStoryPromptTest(unittest.TestCase):
+    """剧情版默认提示词：前端常量与后端常量必须逐字一致。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.SEG = _load("nodes_digital_human_segment")
+        if cls.SEG is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+        cls.js = _read(os.path.join("js", "digital_human_segment.js"))
+
+    def _js_const(self, name):
+        head = "const %s = [" % name
+        i = self.js.index(head)
+        j = self.js.index('].join("\\n");', i)
+        body = self.js[i + len(head):j]
+        lines = [json.loads(m) for m in re.findall(r'^\s*(".*"),$', body, re.M)]
+        self.assertTrue(lines, f"{name} 里没解析出任何行")
+        return "\n".join(lines)
+
+    def test_story_prompt_matches_backend(self):
+        js_text = self._js_const("DH_DEFAULT_PROMPT_STORY")
+        self.assertEqual(js_text, self.SEG.DEFAULT_PROMPT_STORY)
+
+    def test_story_prompt_is_bgm_only(self):
+        txt = self.SEG.DEFAULT_PROMPT_STORY
+        self.assertIn("背景音乐", txt)
+        for ban in ("禁止对着镜头说话", "禁止对口型", "禁止唱歌"):
+            self.assertIn(ban, txt)
+        self.assertIn("[SHOT_START]", txt)
+        self.assertTrue(txt.rstrip().endswith("[SHOT_END]"))
+        self.assertIn("===H3_PROMPT===", txt)
+        # 六段式一个都不能少（少一段 UI 的上/中/下切分就会错位）
+        for key in ("subject_definitions:", "summary:", "retention_analysis:",
+                    "detailed_description:", "overall_soundscape:", "non_diegetic_music:"):
+            self.assertIn(key, txt)
+        self.assertIn("[Shot 1] ", txt)
+        # 三个切分点必须各只有一处，否则卡片的 上/中/下 会切错位
+        lines = [ln.strip() for ln in txt.splitlines()]
+        for key in ("detailed_description:", "overall_soundscape:"):
+            self.assertEqual(sum(1 for ln in lines if ln.startswith(key)), 1, key)
+
+    def test_story_button_fills_story_prompt(self):
+        self.assertIn("fillAll(DH_DEFAULT_PROMPT_STORY);", self.js)
+        self.assertNotIn("暂时与口播文本相同", self.js)
+
+
+class SegmentCardAudioTest(unittest.TestCase):
+    """卡片里的「本段音频」：起点自动扣掉前面各段，时长步长跟帧数网格，可试听。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.SEG = _load("nodes_digital_human_segment")
+        if cls.SEG is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+        cls.js = _read(os.path.join("js", "digital_human_segment.js"))
+
+    def test_audio_row_is_built_by_its_own_builder(self):
+        self.assertIn("function buildSegAudio(opts)", self.js)
+        self.assertIn("function segAudioPeaks(name)", self.js)
+        self.assertIn("const audioRow = buildSegAudio({", self.js)
+        # 波形来自后端 peaks 接口，试听走 /view（input 目录里的源文件）
+        self.assertIn('api.apiURL("/jzl/audio_waveform")', self.js)
+        self.assertIn('new URLSearchParams({ filename: name, type: "input" })', self.js)
+
+    def test_audio_start_deducts_previous_segments(self):
+        """第 N 段起点 = 节点「开始时间」+ 前面各段帧数/24；不再单独给「开始时间」。"""
+        self.assertIn("const startOfSeg = (i) => {", self.js)
+        self.assertIn('let t = Math.max(0, Number((sw && readWidgetValue(sw)) || 0) || 0);', self.js)
+        self.assertIn("t += (Number(list[j].frames) || 0) / FPS;", self.js)
+        self.assertIn("const s0 = startOfSeg(index);", self.js)
+        # 已扣除的部分要显示出来
+        self.assertIn("已扣除前面", self.js)
+
+    def test_audio_duration_step_follows_frame_grid(self):
+        """音频时长不接受 0.01s 自由步长：步长 = 17/24，避免与 5+17k 网格打架报错。"""
+        i0 = self.js.index("function buildSegAudio(opts) {")
+        body = self.js[i0:self.js.index("\nfunction openSegmentEditor", i0)]
+        self.assertIn("step: GROUP / FPS", body)
+        self.assertNotIn("0.01", body)
+
+    def test_audio_row_only_has_duration_and_play(self):
+        """音频区只保留「音频时长」+ 试听；没有第二个「开始时间」输入。"""
+        i0 = self.js.index("function buildSegAudio(opts) {")
+        body = self.js[i0:self.js.index("\nfunction openSegmentEditor", i0)]
+        # 只有一个输入（音频时长）；没有第二个「开始时间」控件
+        self.assertEqual(body.count("stepperControl("), 1, "音频行只能有一个输入")
+        self.assertNotIn('"开始时间"', body)
+        self.assertIn('"▶ 试听"', body)
+
+    def test_playback_stops_at_segment_end(self):
+        self.assertIn("if (e > s && st.audio.currentTime >= e - 0.02) {", self.js)
+        self.assertIn("st.audio.pause();", self.js)
+        # 关窗必须停掉试听（音频元素不在 DOM 里，不主动停会一直响）
+        self.assertIn("closeEditor._stop = () => { try { st.audio?.pause(); } catch (_) {} };", self.js)
+        self.assertIn("try { closeEditor._stop?.(); } catch (_) {}", self.js)
+
+    def test_three_fields_stay_in_sync(self):
+        """时长 / 帧数 / 音频时长 共用一个读写入口，打开时先归一。"""
+        self.assertIn("function applySec(v)", self.js)
+        self.assertIn("function applyFrames(v)", self.js)
+        self.assertIn("}, (v) => applySec(v));", self.js)
+        self.assertIn("}, (v) => applyFrames(v));", self.js)
+        self.assertIn("    normalizeView();", self.js)
+
+
+class SegmentRefImageOptionalTest(unittest.TestCase):
+    """「分镜生成」不用端口参考图 → ref_image_* 必须是可选输入，
+    否则排队时就被「Required input is missing: ref_image_0」拦下来（校验早于 execute）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.SEG = _load("nodes_digital_human_segment")
+        cls.DH = _load("nodes_digital_human")
+        if cls.SEG is None or cls.DH is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+
+    @staticmethod
+    def _template_min(cls):
+        inputs = cls.define_schema().inputs
+        items = inputs.values() if isinstance(inputs, dict) else inputs
+        for inp in items:
+            if getattr(inp, "id", "") == "ref_images":
+                return inp.template.min
+        raise AssertionError("ref_images 输入不见了")
+
+    def test_segment_ref_images_are_optional(self):
+        """min=0 → ref_image_0..N 全部 optional，不接端口图也能排队。"""
+        self.assertEqual(self._template_min(self.SEG.JZL_MiniMaxDigitalHumanSegment), 0)
+
+    def test_formal_node_keeps_required_ref_image(self):
+        """正式节点（口播/MV）没动：仍然要求接第 1 张参考图。"""
+        self.assertEqual(self._template_min(self.DH.JZL_MiniMaxDigitalHuman), 1)
+
+    def test_execute_tolerates_no_ref_images(self):
+        py = _read("nodes_digital_human_segment.py")
+        self.assertIn("ref_images=None, ref_videos=None,", py)
+        self.assertIn("imgs = _autogrow_list(ref_images)", py)

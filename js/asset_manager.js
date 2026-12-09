@@ -2377,7 +2377,7 @@ function jzlZoomApplyTo(el) {
     const px = jzlZoomGet() + "px";
     if (el.tagName === "TEXTAREA" || el.isContentEditable) el.style.fontSize = px;
 }
-function jzlZoomApplyContainer(container) {
+export function jzlZoomApplyContainer(container) {
     if (!container || !container.querySelectorAll) return;
     container.querySelectorAll("textarea, [contenteditable='true']").forEach((el) => jzlZoomApplyTo(el));
 }
@@ -2402,7 +2402,7 @@ function jzlBindWheelZoom(container, onZoom) {
     }, { passive: false });
 }
 // 共享字号行控件（A− / 当前值 / A+）：点击步进并应用到 container 内全部文本编辑区
-function jzlBuildZoomRow(container) {
+export function jzlBuildZoomRow(container) {
     const row = el("span", "display:inline-flex;align-items:center;gap:4px;margin-left:2px;user-select:none;");
     const minus = el("button", "width:22px;height:22px;line-height:1;border-radius:4px;border:1px solid #5b9bd5;background:var(--jz-accent-bg);color:var(--jz-on-accent);font-size:11px;cursor:pointer;padding:0;", "A−");
     const val = el("span", "min-width:26px;text-align:center;font-size:12px;color:var(--jz-orange);font-variant-numeric:tabular-nums;", String(jzlZoomDisplay()));
@@ -2475,7 +2475,7 @@ window.addEventListener("resize", () => {
     document.querySelectorAll("[data-jzl-ui-target]").forEach((el) => { try { jzlUIApply(el); } catch (_) {} });
 });
 // 构建「界面缩放」行：− / 百分比 / ＋，作用于 target（弹窗本体），与字号 A± 独立记忆
-function jzlBuildUIRow(target) {
+export function jzlBuildUIRow(target) {
     const row = el("span", "display:inline-flex;align-items:center;gap:4px;margin-left:2px;user-select:none;");
     const lab = el("span", "font-size:11px;color:var(--jz-text-dim);white-space:nowrap;", "界面");
     const minus = el("button", "width:22px;height:22px;line-height:1;border-radius:4px;border:1px solid #8a6d3b;background:var(--jz-tint-warn);color:var(--jz-warn);font-size:13px;cursor:pointer;padding:0;", "−");
@@ -2500,7 +2500,7 @@ function jzlBuildUIRow(target) {
     return row;
 }
 // 弹窗本体绑定 Ctrl/⌘+滚轮 = 界面缩放（抢在浏览器整页缩放前 preventDefault）
-function jzlBindUIWheel(target) {
+export function jzlBindUIWheel(target) {
     if (!target) return;
     target.addEventListener("wheel", (e) => {
         if (!(e.ctrlKey || e.metaKey)) return;
