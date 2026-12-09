@@ -788,14 +788,23 @@ class DefaultPromptTest(unittest.TestCase):
         self.assertTrue(text.rstrip().endswith("[SHOT_END]"))
         self.assertIn("===H3_PROMPT===", text)
 
-    def test_prompt_is_audio_driven_singing_or_speech(self):
-        """默认提示词必须写清「照音轨唱歌/演讲 + 口型对齐」，且只用 <Picture 1> 的身份。"""
+    def test_prompt_is_audio_driven_speech(self):
+        """默认提示词必须写清「照音轨自然讲话 + 口型对齐 + 机位固定」，只用 <Picture 1> 的身份。"""
         text = self.DH.DEFAULT_PROMPT
-        for needle in ("唱歌", "演讲", "口型", "音频", "<Picture 1>", "<Subject 1>"):
+        for needle in ("主讲人", "自然讲话", "口型", "音频", "<Picture 1>", "<Subject 1>",
+                       "机位完全固定"):
             self.assertIn(needle, text, needle)
         # 面板窗口复用同一份提示词 → 不许写死镜头编号或时间码
         self.assertNotIn("[Shot 2]", text)
         self.assertIsNone(re.search(r"\d+:\d{2}", text))
+
+    def test_prompt_buttons_on_node_surface(self):
+        """提示词框右上角要有「默认文本」「复制文本」两个按钮。"""
+        self.assertIn('mkPromptBtn("默认文本"', self.src)
+        self.assertIn('mkPromptBtn("复制文本"', self.src)
+        self.assertIn("promptHead.append(btnDefault, btnCopy);", self.src)
+        self.assertIn("if (pw) setWidgetValue(pw, DH_DEFAULT_PROMPT);", self.src)
+        self.assertIn("navigator.clipboard", self.src)
 
     def test_js_default_prompt_matches_backend(self):
         """面板里显示的就是后端真正采样的那份 —— 两份必须逐字一致。"""

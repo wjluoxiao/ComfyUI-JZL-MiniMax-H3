@@ -87,7 +87,7 @@ const HIDDEN_WIDGETS = ["story_name", "manager_settings", SEG_WIDGET, "prompt",
     "audio_file", "start_time", "duration", "duration_display"];
 
 // 默认共用提示词（与后端 nodes_digital_human.DEFAULT_PROMPT 逐字一致）：
-// 通用六段式，让模型用 <Picture 1> 里的人照着音轨唱歌 / 演讲。
+// 通用六段式口播，让模型用 <Picture 1> 里的人对着镜头自然讲话。
 // 老工作流里 prompt 存的是空串，加载时用它补上。
 const DH_DEFAULT_PROMPT = [
     "[SHOT_START]",
@@ -95,29 +95,34 @@ const DH_DEFAULT_PROMPT = [
     "===H3_PROMPT===",
     "subject_definitions:",
     "<Subject 1> 是 <Picture 1> 中的人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰"
-        + "全部以 <Picture 1> 为准；<Picture 1> 只是参考图，不作为画面内容出现。",
+        + "全部以 <Picture 1> 为准；<Picture 1> 是画面内容初始画面。",
     "本片只有 <Subject 1> 一个出镜人。",
     "",
     "summary:",
-    "[reference generation + audio driven] 参考图里的人担任演唱者 / 演讲者，对着镜头唱歌或演讲；"
-        + "口型、换气、停顿与情绪起伏严格跟随输入的音频，外观与身高体型以 <Picture 1> 为准。",
+    "[reference generation + audio driven] 参考图里的人担任主讲人，对着镜头自然讲话；"
+        + "口型、换气、停顿、神态与简单手势严格跟随输入的音频，外观与身高体型以 <Picture 1> 为准。",
     "",
     "retention_analysis:",
     "<Picture 1>: fully_preserved —— 身份与外观（长相、发型、服装、配饰、配色）。",
     "输入音频: fully_preserved —— 人声、语气、节奏、字句与总时长一字不改，口型严格跟着它走。",
-    "镜头与场景: attribute_transfer —— 机位、景别、景深、构图与灯光连续稳定，不新增镜头切换。",
+    "镜头与场景: fully_preserved —— 机位完全固定，景别、景深、构图、背景与灯光全程静止稳定，"
+        + "无任何镜头运动或切换。",
     "",
     "detailed_description:",
-    "<Subject 1> 正面对着镜头表演：张嘴咬字、换气、口型开合与音频逐字对齐，嘴型幅度与音节长度匹配，"
-        + "不做与音频无关的说话或念白；情绪随音频推进自然变化，乐句之间呼吸自然。"
+    "<Subject 1> 正面对着镜头自然讲话，状态松弛真实，如同日常面对面交流。"
+        + "张嘴咬字、换气、口型开合与音频逐字精准对齐，嘴型幅度与语速、音节长度匹配，"
+        + "不做与音频无关的说话或念白；眼神专注看向镜头，面部微表情与语气起伏自然同步，句间呼吸停顿自然。"
+        + "允许配合说话节奏做出克制、简单的日常手部动作（如单手轻抬示意、指尖微动或自然手势强调），"
+        + "但禁止大幅度肢体动作、剧烈晃动、大幅转身或夸张挥臂，上半身保持稳重克制。"
         + "发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。"
-        + "机位保持固定或轻微推近，不切换镜头、不加转场；背景稳定，不与人物抢视线。"
+        + "机位完全固定不动（static camera），无推拉摇移，不切换镜头、不加转场；"
+        + "背景完全静止稳定，不与人物抢视线。"
         + "灯光均匀、主体清晰，人脸不过曝、无光斑。"
-        + "画面里只有 <Subject 1> 一个人，不出现第二个表演者，不出现弹幕、字幕、歌词文字与角标。",
+        + "画面里只有 <Subject 1> 一个人，不出现第二个出镜人，不出现弹幕、字幕、文字与角标。",
     "",
-    "[Shot 1] <Subject 1> 按音频内容演唱或演讲，口型与音频同步。",
+    "[Shot 1] 机位完全固定，<Subject 1> 对着镜头自然讲话并辅以简单的手部动作，口型与音频同步。",
     "",
-    "overall_soundscape: 人声与伴奏一律沿用输入音频，不重新生成、不改速度、不改音调，不加额外音效。",
+    "overall_soundscape: 人声与环境声一律沿用输入音频，不重新生成、不改速度、不改音调，不加额外音效。",
     "",
     "non_diegetic_music: N/A",
     "[SHOT_END]",
@@ -581,8 +586,27 @@ function buildNodePanel(node) {
     promptBox.style.cssText += ";display:flex;flex-direction:column;gap:4px;"
         + "flex:1 1 auto;min-height:88px;overflow:hidden;";
     promptBox.addEventListener("pointerdown", (e) => e.stopPropagation());
-    promptBox.appendChild(el("div", "flex:0 0 auto;font-size:12px;font-weight:600;"
+    // 标签行：左边「📝 提示词」，右端两个小按钮（默认文本 / 复制文本），与短剧创作节点同款
+    const promptHead = el("div", "flex:0 0 auto;display:flex;align-items:center;gap:6px;");
+    promptHead.appendChild(el("div", "font-size:12px;font-weight:600;"
         + "color:var(--jz-text-strong, #f0f0f5);", "📝 提示词"));
+    promptHead.appendChild(el("div", "flex:1 1 auto;"));
+    const mkPromptBtn = (text, title) => {
+        const b = el("button", "height:20px;padding:0 8px;border-radius:4px;"
+            + "border:1px solid var(--jz-border, #3a3a42);"
+            + "background:var(--jz-float, var(--jz-bg-raise, #2b2b31));"
+            + "color:var(--jz-text, #d8d8de);font-size:11px;cursor:pointer;"
+            + "line-height:1;white-space:nowrap;", text);
+        b.type = "button";
+        if (title) b.title = title;
+        b.addEventListener("pointerdown", (e) => e.stopPropagation());
+        b.addEventListener("mousedown", (e) => e.stopPropagation());
+        return b;
+    };
+    const btnDefault = mkPromptBtn("默认文本", "把提示词恢复成默认的六段式口播模板（会覆盖当前内容）");
+    const btnCopy = mkPromptBtn("复制文本", "复制全部提示词文本到剪贴板");
+    promptHead.append(btnDefault, btnCopy);
+    promptBox.appendChild(promptHead);
     const promptTa = document.createElement("textarea");
     promptTa.className = "jzl-input";
     promptTa.spellcheck = false;
@@ -591,6 +615,46 @@ function buildNodePanel(node) {
         + "border:1px solid var(--jz-border, #3a3a42);border-radius:5px;padding:6px 8px;"
         + "line-height:1.55;font-family:inherit;white-space:pre-wrap;outline:none;";
     promptBox.appendChild(promptTa);
+
+    // 「默认文本」：先确认（内容非空且不等于默认时），再写回 widget + textarea
+    btnDefault.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const pw = wOf(node, "prompt");
+        const cur = String((pw ? readWidgetValue(pw) : "") || "");
+        if (cur.trim() && cur.trim() !== DH_DEFAULT_PROMPT.trim()
+            && !window.confirm("用默认六段式口播模板覆盖当前提示词？")) return;
+        if (pw) setWidgetValue(pw, DH_DEFAULT_PROMPT);
+        promptTa.value = DH_DEFAULT_PROMPT;
+        try { node.__jzlUpdateDisplay?.(); } catch (_) {}
+    });
+    // 「复制文本」：优先 navigator.clipboard；被拒（未聚焦/无权限）或不存在时回退 execCommand
+    btnCopy.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const text = String(promptTa.value || "");
+        const legacyCopy = () => {
+            const t = document.createElement("textarea");
+            t.value = text;
+            t.style.cssText = "position:fixed;left:-9999px;top:0;";
+            document.body.appendChild(t);
+            t.select();
+            const ok = document.execCommand("copy");
+            t.remove();
+            return ok;
+        };
+        const done = () => { btnCopy.textContent = "已复制"; setTimeout(() => { btnCopy.textContent = "复制文本"; }, 1200); };
+        const fail = () => { btnCopy.textContent = "复制失败"; setTimeout(() => { btnCopy.textContent = "复制文本"; }, 1200); };
+        let ok = false;
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+                ok = true;
+            }
+        } catch (_) {
+            ok = false;
+        }
+        if (!ok) { try { ok = legacyCopy(); } catch (_) { ok = false; } }
+        if (ok) done(); else fail();
+    });
 
     let pTimer = null;
     promptTa.addEventListener("keydown", (e) => e.stopPropagation());
