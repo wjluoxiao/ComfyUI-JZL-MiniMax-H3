@@ -2642,19 +2642,46 @@ function clampNodeSize(node) {
 function ensureRefSlotOrder(node) {
     const ins = node?.inputs;
     if (!Array.isArray(ins) || ins.length < 2) return false;
-    const isRef = (i) => !!i && String(i.name || "").startsWith("ref_images.");
-    const refs = ins.filter(isRef);
-    if (!refs.length) return false;
-    refs.sort((a, b) => (Number(a.slot ?? 0) - Number(b.slot ?? 0)));
-    const rest = ins.filter((i) => !isRef(i));
-    const at = Math.max(0, rest.findIndex((i) => i && i.widget));
-    const next = rest.slice(0, at < 0 ? rest.length : at).concat(
-        refs, rest.slice(at < 0 ? rest.length : at));
+    const isWidget = (i) => !!(i && (i.widget || i.isWidgetInputSlot));
+    const isRefRoot = (i) => !!i && String(i.name || "") === "ref_images";
+    const isRefChild = (i) => !!i && String(i.name || "").startsWith("ref_images.");
+    const refs = ins.filter(isRefChild)
+        .sort((a, b) => (Number(a.slot ?? 0) - Number(b.slot ?? 0)));
+    // autogrow 会长出 ref_image_N；widget 型输入（下拉框/数值框）本身不进端口区。
+    // 目标顺序：所有真端口（含「音频」这种后端的 optional 端口）→ ref_images 容器
+    // → ref_image_N → widget 型输入。不这么排，optional 端口会被前端甩到节点最底下。
+    const plain = ins.filter((i) => !isWidget(i) && !isRefRoot(i) && !isRefChild(i));
+    const refRoot = ins.filter(isRefRoot);
+    const widgets = ins.filter(isWidget);
+    const next = plain.concat(refRoot, refs, widgets);
     const same = next.length === ins.length && next.every((v, k) => v === ins[k]);
     if (same) return false;
+
+    // ⚠️ 连线是「按输入序号」记的（graph.links[*].target_slot）。只挪 node.inputs 而不改
+    //    target_slot，刷新后连线就挂到别的输入上（用户报障：图片接口乱窜）。
+    //    先把「旧序号 → 它的 link 对象」查好，挪完再按新序号写回。
+    const graph = node.graph || (window.app && window.app.graph);
+    const slotLink = slotLinkMapOf(node);
+    const oldIdx = new Map(ins.map((i, k) => [i, k]));
+    for (const [slot, l] of slotLink) {
+        if (slot >= ins.length) return false;               // 连线指向不存在的输入 → 说不清归属，别动
+        void l;
+    }
+    for (const inp of ins) {
+        const k = oldIdx.get(inp);
+        let lid = null;
+        try { lid = inp && inp.link; } catch (_) {}
+        if (lid != null && !slotLink.has(k)) return false;   // 链路查不到 → 宁可不排，也不破坏连线
+    }
+
     ins.splice(0, ins.length, ...next);
-    ins.forEach((i, k) => { try { i.slot = k; } catch (_) {} });
+    ins.forEach((i, k) => {
+        try { i.slot = k; } catch (_) {}
+        const l = slotLink.get(oldIdx.get(i));
+        if (l) { try { l.target_slot = k; } catch (_) {} }
+    });
     try { node.setDirtyCanvas?.(true, true); } catch (_) {}
+    try { graph?.setDirtyCanvas?.(true, true); } catch (_) {}
     return true;
 }
 
@@ -2686,8 +2713,85 @@ function schedulePanelClamp(container) {
     }
 }
 
+// ── 连线稳定性：连线按「输入序号」存储，而节点加载时 inputs 是按后端 schema 顺序重建的，
+//    跟我们排过的顺序不一样 → 链接会挂到别的输入上（用户报障：图片接口乱窜 / 刷新后乱跑）。
+//    办法：① 保存时把「输入名 → link id」写进 properties；
+//         ② 加载后按名字把连线放回原位；
+//         ③ 老工作流没有这张表时，按 link.target_slot 把输入挪回原位（自愈）。
+const LINK_MAP_KEY = "__jzlLinkOf";
+
+const _graphOf = (node) => node?.graph || (window.app && window.app.graph);
+function _linkOf(graph, id) {
+    const links = graph && graph.links;
+    if (!links || id == null) return null;
+    return links[id] || (links.get ? links.get(id) : null) || null;
+}
+
+/** 「输入序号 → link 对象」。⚠️ Nodes 2.0 里 input.link 是按序号派生的只读 getter
+ *  （读它可能直接抛异常、写非 null 值会被忽略），事实来源只有 graph.links。 */
+function slotLinkMapOf(node) {
+    const map = new Map();
+    const graph = _graphOf(node);
+    const links = graph && graph.links;
+    if (!links) return map;
+    const take = (l) => {
+        if (!l || String(l.target_id) !== String(node.id)) return;
+        const s = Number(l.target_slot);
+        if (Number.isFinite(s) && s >= 0 && !map.has(s)) map.set(s, l);
+    };
+    if (typeof links.forEach === "function") links.forEach(take);
+    else for (const k of Object.keys(links)) take(links[k]);
+    return map;
+}
+
+function saveInputLinkMap(node) {
+    try {
+        const map = {};
+        const slotLink = slotLinkMapOf(node);
+        (node.inputs || []).forEach((inp, idx) => {
+            const l = slotLink.get(idx);
+            if (inp && inp.name && l) map[inp.name] = l.id != null ? l.id : l;
+        });
+        node.properties = node.properties || {};
+        const old = node.properties[LINK_MAP_KEY];
+        // ⚠️ 载入过程中前端会为了撤销快照调一次 serialize，那时连线还没挂上；
+        //    此时若用空表覆盖，就把刚读进来的映射毁了 → 只在「确实有连线」时写。
+        if (Object.keys(map).length) node.properties[LINK_MAP_KEY] = map;
+        else if (!old) node.properties[LINK_MAP_KEY] = {};
+    } catch (_) {}
+}
+
+/** 按保存的「输入名 → link id」把连线放回同名输入（只改 target_slot，不去碰 input.link）。 */
+function restoreInputLinks(node) {
+    const ins = node?.inputs;
+    if (!Array.isArray(ins)) return false;
+    const map = node.properties && node.properties[LINK_MAP_KEY];
+    if (!map || !Object.keys(map).length) return false;
+    const graph = _graphOf(node);
+    let changed = false;
+    for (const name of Object.keys(map)) {
+        const idx = ins.findIndex((i) => i && i.name === name);
+        const l = _linkOf(graph, map[name]);
+        if (idx < 0 || !l) continue;
+        if (Number(l.target_slot) !== idx) {
+            try { l.target_slot = idx; changed = true; } catch (_) {}
+        }
+    }
+    if (changed) {
+        try { node.setDirtyCanvas?.(true, true); } catch (_) {}
+        try { graph?.setDirtyCanvas?.(true, true); } catch (_) {}
+    }
+    return changed;
+}
+
+/** 加载后统一修复：先按名字把连线放回原位，再重排端口（重排会同步 target_slot）。 */
+function repairInputLinks(node) {
+    try { restoreInputLinks(node); } catch (_) {}
+}
+
 /** autogrow 端口是异步长出来的：立刻试一次 + 稍后再补两次。 */
 function scheduleRefSlotOrder(node) {
+    try { repairInputLinks(node); } catch (_) {}
     try { ensureRefSlotOrder(node); } catch (_) {}
     for (const ms of [0, 60, 300]) {
         setTimeout(() => { try { ensureRefSlotOrder(node); } catch (_) {} }, ms);
@@ -2835,5 +2939,23 @@ app.registerExtension({
             try { scheduleRefSlotOrder(this); } catch (_) {}
             return result;
         };
+
+        // 保存前把连线归属写进 properties（加载后按名字还原，避免「图片接口乱窜」）
+        const serialize = nodeType.prototype.serialize;
+        nodeType.prototype.serialize = function () {
+            try { saveInputLinkMap(this); } catch (_) {}
+            return serialize?.apply(this, arguments);
+        };
+    },
+
+    // 载入工作流：每个节点挂好后修一次连线（resore by name → 自愈 → 排参考图端口）
+    loadedGraphNode(node) {
+        try {
+            if (!node || node.type !== NODE_TYPE) return;
+            repairInputLinks(node);
+            ensureRefSlotOrder(node);
+            setTimeout(() => { try { repairInputLinks(node); ensureRefSlotOrder(node); } catch (_) {} }, 0);
+            setTimeout(() => { try { repairInputLinks(node); ensureRefSlotOrder(node); } catch (_) {} }, 200);
+        } catch (_) {}
     },
 });

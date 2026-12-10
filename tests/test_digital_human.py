@@ -9,9 +9,12 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 import types
 import unittest
+
+shutil_which = shutil.which
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -1499,10 +1502,12 @@ class SegmentRefSlotOrderTest(unittest.TestCase):
     def test_helper_exists(self):
         self.assertIn("function ensureRefSlotOrder(node) {", self.js)
         self.assertIn("function scheduleRefSlotOrder(node) {", self.js)
-        # 插到「第一个 widget 型输入」之前
-        self.assertIn('const at = Math.max(0, rest.findIndex((i) => i && i.widget));', self.js)
-        # 挪完必须重排 slot 序号，否则连线会错位
-        self.assertIn("ins.forEach((i, k) => { try { i.slot = k; } catch (_) {} });", self.js)
+        # 只按「是不是 widget 型输入」分区：真端口（含后端的 optional 端口）全部排在 widget 之前
+        self.assertIn("const isWidget = (i) => !!(i && (i.widget || i.isWidgetInputSlot));", self.js)
+        self.assertIn("const next = plain.concat(refRoot, refs, widgets);", self.js)
+        # 挪完必须重排 slot 序号，并把连线的 target_slot 一起改，否则连线会错位
+        self.assertIn("try { i.slot = k; } catch (_) {}", self.js)
+        self.assertIn("try { l.target_slot = k; } catch (_) {}", self.js)
 
     def test_hooked_on_create_configure_and_connect(self):
         """autogrow 槽位是异步长出来的：创建/载入/连线三处都要重排。"""
@@ -1512,8 +1517,8 @@ class SegmentRefSlotOrderTest(unittest.TestCase):
 
     def test_does_not_reorder_other_inputs(self):
         """只搬 ref_images.*，model/clip/vae/audio 等顺序必须原样。"""
-        self.assertIn('const isRef = (i) => !!i && String(i.name || "").startsWith("ref_images.");', self.js)
-        self.assertIn("const rest = ins.filter((i) => !isRef(i));", self.js)
+        self.assertIn('const isRefChild = (i) => !!i && String(i.name || "").startsWith("ref_images.");', self.js)
+        self.assertIn("const plain = ins.filter((i) => !isWidget(i) && !isRefRoot(i) && !isRefChild(i));", self.js)
 
 
 class SegmentPanelHeightTest(unittest.TestCase):
@@ -1632,3 +1637,105 @@ class SegmentCardDrivesLengthTest(unittest.TestCase):
         self.assertIn("win_len = int(win_frames)", py)
         # 「每段时长」的日志在分镜生成下要明确写「不参与」
         self.assertIn("每段时长=卡片设置（面板「每段时长」不参与）", py)
+
+
+class SegmentLinkStabilityTest(unittest.TestCase):
+    """连线稳定性：端口重排必须同步 link.target_slot，否则刷新后「图片接口乱窜」。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = _read(os.path.join("js", "digital_human_segment.js"))
+        cls.js2 = _read(os.path.join("js", "digital_human.js"))
+
+    def test_both_nodes_have_the_same_repair_code(self):
+        for needle in ("function ensureRefSlotOrder(",
+                       "function saveInputLinkMap(",
+                       "function restoreInputLinks(",
+                       "function slotLinkMapOf(",
+                       "function repairInputLinks(",
+                       'const LINK_MAP_KEY = "__jzlLinkOf";'):
+            self.assertIn(needle, self.js, needle)
+            self.assertIn(needle, self.js2, needle)
+
+    def test_reorder_remaps_target_slot(self):
+        """重排端口时必须把 graph.links[*].target_slot 一起改（这才是乱窜的根因）。"""
+        m = re.search(r"function ensureRefSlotOrder\(node\) \{(.*?)\n\}", self.js, re.S)
+        self.assertIsNotNone(m, "ensureRefSlotOrder 不见了")
+        body = m.group(1)
+        self.assertIn("const slotLink = slotLinkMapOf(node);", body)   # 先按旧序号查好归属
+        self.assertIn("l.target_slot = k", body)                       # 挪完写回
+        # input.link 在 Nodes 2.0 上是派生只读值（读它可能抛），只能用 graph.links 反查
+        self.assertNotIn("inp.link = ", body)
+        self.assertIn("const slotLink = slotLinkMapOf(node);", body)
+        # 链路查不到就不许动（宁可不排，也不能破坏连线）
+        self.assertIn("if (lid != null && !slotLink.has(k)) return false;", body)
+
+    def test_serialize_saves_link_map_and_load_restores_it(self):
+        self.assertIn("try { saveInputLinkMap(this); } catch (_) {}", self.js)
+        self.assertIn("nodeType.prototype.serialize = function () {", self.js)
+        self.assertIn("loadedGraphNode(node) {", self.js)
+        self.assertIn("repairInputLinks(node);", self.js)
+        # 没有连线时不许覆盖已保存的映射（载入过程中前端会空跑一次 serialize）
+        self.assertIn("if (Object.keys(map).length) node.properties[LINK_MAP_KEY] = map;", self.js)
+
+    @unittest.skipUnless(shutil_which("node"), "需要 node 才能跑逻辑测试")
+    def test_link_logic_for_real(self):
+        """真跑一遍：重排后连线仍挂在原输入上、target_slot 同步、幂等。"""
+        import subprocess
+        import tempfile
+        script = """
+import fs from "node:fs";
+const src = fs.readFileSync(%r, "utf8");
+const a = src.indexOf("function ensureRefSlotOrder");
+const b = src.indexOf("function scheduleRefSlotOrder");
+globalThis.window = { app: { graph: { links: {} } } };
+const H = new Function(src.slice(a, b) + "return { ensureRefSlotOrder, saveInputLinkMap, restoreInputLinks, LINK_MAP_KEY };")();
+const links = { 9001: { id: 9001, target_id: 3, target_slot: 7, type: "IMAGE" } };
+const specs = [
+  ["model", false], ["clip", false], ["vae", false], ["audio_vae", false],
+  ["audio_file", true], ["start_time", true],
+  ["ref_images", false], ["ref_images.ref_image_0", false], ["audio", false],
+];
+const node = {
+  id: 3,
+  inputs: specs.map(([name, w], k) => ({
+    name, slot: k, widget: w ? { name } : undefined,
+    get link() { throw new TypeError("deprecated getter"); },   // Nodes 2.0 上读它会抛
+  })),
+  properties: {},
+  graph: { links, setDirtyCanvas() {} },
+  setDirtyCanvas() {},
+};
+const moved = H.ensureRefSlotOrder(node);
+const names = node.inputs.map((i) => i.name);
+const idx = names.indexOf("ref_images.ref_image_0");
+const audioIdx = names.indexOf("audio");
+const firstWidget = node.inputs.findIndex((i) => i.widget);
+H.saveInputLinkMap(node);
+const map = node.properties[H.LINK_MAP_KEY];
+links[9001].target_slot = 0;                                   // 模拟刷新后连线挂错位置
+const restored = H.restoreInputLinks(node);
+const out = { moved, idx, audioIdx, firstWidget, slot: links[9001].target_slot,
+              again: H.ensureRefSlotOrder(node), restored, map };
+console.log(JSON.stringify(out));
+""" % (os.path.join(_ROOT, "js", "digital_human_segment.js").replace("\\", "/"))
+        with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False, encoding="utf-8") as fh:
+            fh.write(script)
+            path = fh.name
+        try:
+            got = subprocess.run(["node", path], capture_output=True, text=True, timeout=60)
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        self.assertEqual(got.returncode, 0, got.stderr)
+        data = json.loads(got.stdout.strip().splitlines()[-1])
+        self.assertTrue(data["moved"])
+        self.assertGreaterEqual(data["audioIdx"], 0)
+        self.assertLess(data["audioIdx"], data["firstWidget"])   # optional 端口被提到 widget 之前
+        self.assertEqual(data["idx"], 6)                         # 参考图紧跟在 ref_images 容器后
+        self.assertEqual(data["map"], {"ref_images.ref_image_0": 9001})
+        self.assertTrue(data["restored"])
+        self.assertEqual(data["slot"], data["idx"])              # 按名字还原回正确序号
+        self.assertFalse(data["again"])                          # 幂等
