@@ -116,71 +116,57 @@ const HIDDEN_WIDGETS = ["story_name", "manager_settings", SEG_WIDGET, "prompt",
     "audio_file", "start_time", "duration", "duration_display"];
 
 // 默认共用提示词（与后端 nodes_digital_human_segment.DEFAULT_PROMPT 逐字一致）：
-// 通用六段式口播，让模型用 <Picture 1> 里的人对着镜头自然讲话。
-// 老工作流里 prompt 存的是空串，加载时用它补上。
 const DH_DEFAULT_PROMPT = [
     "[SHOT_START]",
     "",
     "===H3_PROMPT===",
     "subject_definitions:",
-    "<Subject 1> 是 <Picture 1> 中的人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰"
-        + "全部以 <Picture 1> 为准；<Picture 1> 是画面内容初始画面。",
-    "本片只有 <Subject 1> 一个出镜人。",
+    "<Subject 1> 是 <Picture 1> 中的人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰全部以 <Picture 1> 为准；<Picture 1> 是画面内容的初始画面与场景依据。",
     "",
     "summary:",
-    "[reference generation + audio driven] 参考图里的人担任主讲人，对着镜头自然讲话；"
-        + "口型、换气、停顿、神态与简单手势严格跟随输入的音频，外观与身高体型以 <Picture 1> 为准。",
+    "[reference generation + audio driven] <Picture 1> 里的人担任出镜人，跟随输入音频讲话或演唱；口型、换气、停顿、神态与简单手势严格跟随输入音频，外观与身高体型以 <Picture 1> 为准。",
     "",
     "retention_analysis:",
     "<Picture 1>: fully_preserved —— 身份与外观（长相、发型、服装、配饰、配色）。",
     "输入音频: fully_preserved —— 人声、语气、节奏、字句与总时长一字不改，口型严格跟着它走。",
-    "镜头与场景: fully_preserved —— 机位完全固定，景别、景深、构图、背景与灯光全程静止稳定，"
-        + "无任何镜头运动或切换。",
+    "镜头与场景: fully_preserved —— 机位固定，景别、景深、构图、背景与灯光全程稳定。",
     "",
     "detailed_description:",
-    "<Subject 1> 正面对着镜头自然讲话，状态松弛真实，如同日常面对面交流。"
-        + "张嘴咬字、换气、口型开合与音频逐字精准对齐，嘴型幅度与语速、音节长度匹配，"
-        + "不做与音频无关的说话或念白；眼神专注看向镜头，面部微表情与语气起伏自然同步，句间呼吸停顿自然。"
-        + "允许配合说话节奏做出克制、简单的日常手部动作（如单手轻抬示意、指尖微动或自然手势强调），"
-        + "但禁止大幅度肢体动作、剧烈晃动、大幅转身或夸张挥臂，上半身保持稳重克制。"
-        + "发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。"
-        + "机位完全固定不动（static camera），无推拉摇移，不切换镜头、不加转场；"
-        + "背景完全静止稳定，不与人物抢视线。"
-        + "灯光均匀、主体清晰，人脸不过曝、无光斑。"
-        + "画面里只有 <Subject 1> 一个人，不出现第二个出镜人，不出现弹幕、字幕、文字与角标。",
+    "<Subject 1> 正面对着镜头，跟随输入音频讲话或演唱，状态松弛真实。张嘴咬字、换气、口型开合与音频逐字精准对齐，嘴型幅度与语速、音节长度匹配；演唱时面部与眼神随旋律有克制的情绪起伏，句间呼吸与停顿自然。允许配合节奏做出克制、简单的日常手部动作（单手轻抬示意、指尖微动、自然手势强调），上半身保持稳重。发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。机位保持固定，画面构图与主体比例全程恒定。灯光均匀、主体清晰，人脸不过曝、无光斑。画面中只有 <Subject 1> 一位出镜人，画面四角与背景保持干净空白。",
     "",
-    "[Shot 1] 机位完全固定，<Subject 1> 对着镜头自然讲话并辅以简单的手部动作，口型与音频同步。",
+    "[Shot 1] 机位固定，<Subject 1> 跟着输入音频自然讲话或演唱，口型与音频同步。",
     "",
-    "overall_soundscape: 人声与环境声一律沿用输入音频，不重新生成、不改速度、不改音调，不加额外音效。",
-    "",
+    "overall_soundscape: 声音完全沿用输入音频（原样播放，不重新生成、不改速度、不改音调，不添加额外音效）。",
     "non_diegetic_music: N/A",
     "[SHOT_END]",
 ].join("\n");
 
-// 剧情版默认提示词（「默认剧情文本」）：延续参考图剧情，音频只当 BGM，人物不对口型。
-// 与后端 nodes_digital_human_segment.DEFAULT_PROMPT_STORY 逐字一致（tests 里有断言）。
+// 剧情版默认提示词（「添加剧情文本」）：与后端 DEFAULT_PROMPT_STORY 逐字一致。
 const DH_DEFAULT_PROMPT_STORY = [
     "[SHOT_START]",
     "",
     "===H3_PROMPT===",
     "subject_definitions:",
-    "<Subject 1> 是 <Picture 1> 中的场景人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰全部以 <Picture 1> 为准；<Picture 1> 是画面内容的初始画面与人物场景依据。",
+    "<Subject 1> 是 <Picture 1> 中的主角，（填写主角描述：身份 / 服装 / 体态）。",
+    "<Subject 2> 是 <Picture 1> 中的配角，（填写配角描述：身份 / 服装 / 体态；画面只有一位出镜人时删除本行）。",
     "",
     "summary:",
-    "[reference generation + audio reuse] 延续 <Picture 1> 里画面的剧情与场景继续发展：<Subject 1> 在原有环境里自然地活动、表演剧情；输入音频只作为背景音乐。",
+    "[reference generation + audio reuse] 延续 <Picture 1> 中已有的画面与场景继续发展：<Subject 1> 与 <Subject 2> 在原有环境里按本段剧情自然活动；输入音频只作为背景音乐。",
     "",
     "retention_analysis:",
-    "<Picture 1>: fully_preserved —— 身份与外观（长相、发型、服装、配饰、配色）与画面场景。",
+    "<Picture 1>: fully_preserved —— 人物的身份与外观（长相、发型、服装、配饰、配色）与画面场景。",
     "输入音频: fully_preserved —— 仅作为背景音乐（BGM），内容、节奏与时长一字不改。",
     "",
     "detailed_description:",
-    "<Subject 1> 延续 <Picture 1> 里正在发生的剧情继续表演：在原有场景中就位活动，动作与情绪承接画面已有的状态，自然推进。禁止对着镜头说话、禁止对口型、禁止唱歌，禁止出现与音频节奏同步的唇形变化；面部只表现剧情所需的日常肢体动作（如转身、走动、抬手示意）。发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。灯光均匀、主体清晰，人脸不过曝、无光斑。不出现弹幕、字幕、文字与角标。",
+    "<Subject 1> （填写主角剧情走向…），动作连贯可见。",
+    "<Subject 2> （填写配角剧情走向…），动作连贯可见；没有配角时删除本行。",
+    "两人之间的位置与朝向保持自然，（填写互动关系，例如：隔着一张木桌相对而坐，偶尔对视）。",
+    "画面中只有 <Subject 1> 与 <Subject 2> 两位出镜人，动作连贯可见；灯光均匀、主体清晰，人脸不过曝、无光斑，画面四角与背景保持干净空白。",
     "",
-    "[Shot 1] <Subject 1> 在 <Picture 1> 的既有场景里延续剧情自然活动。",
+    "[Shot 1] <Subject 1> 与 <Subject 2> 在既有场景中（在此填写一句话概括本段画面）。",
     "",
-    "overall_soundscape: 输入音频原样作为本段背景音乐播放，不重新生成、不改速度、不改音调，不添加额外音效；人物不发出与音频同步的说话或歌唱声。",
-    "",
-    "non_diegetic_music: 输入音频即本段背景音乐（BGM），原样保留。",
+    "overall_soundscape: 声音完全沿用输入音频（原样播放，不重新生成、不改速度、不改音调，不添加额外音效）。",
+    "non_diegetic_music: 背景音乐即输入音频本身，原样保留。",
     "[SHOT_END]",
 ].join("\n");
 
@@ -768,7 +754,7 @@ function buildNodePanel(node) {
         return b;
         return b;
     };
-    const btnDefault = mkPromptBtn("默认文本", "把提示词恢复成默认的六段式口播模板（会覆盖当前内容）");
+    const btnDefault = mkPromptBtn("默认文本", "把提示词恢复成默认的六段式口播 / 演唱模板（会覆盖当前内容）");
     const btnCopy = mkPromptBtn("复制文本", "复制全部提示词文本到剪贴板");
     promptHead.append(btnDefault, btnCopy);
     promptBox.appendChild(promptHead);
@@ -1496,9 +1482,13 @@ function renderDhGenPanel(c, s, d, node) {
     c.append(segHint);
     const syncSegHint = () => {
         const f = _snapSegFrames(gp.segment_seconds);
-        segHint.textContent = `单段一次生成上限 ${f} 帧 = ${(f / FPS).toFixed(2)} 秒（自动对齐到模型支持的帧数）。`
-            + "\n整片按这个长度切窗：整片混合＝全片一次采样混合；逐段衔接＝逐段独立采样、段首钉上一段尾部 latent。"
-            + "显存小就调小（4 秒），显存大可以调大（10~15 秒）。";
+        const cut = (gp.mode || MODE_LONG) === MODE_CUT;
+        segHint.textContent = cut
+            ? "「分镜生成」模式下这一项完全不参与生成：段数与每段帧数 100% 由「🎬 分段」卡片里的时长决定"
+              + "（卡片时长只做 5+17k 网格吸附，不会被再切一刀）。"
+            : `单段一次生成上限 ${f} 帧 = ${(f / FPS).toFixed(2)} 秒（自动对齐到模型支持的帧数）。`
+              + "\n整片按这个长度切窗：整片混合＝全片一次采样混合；逐段衔接＝逐段独立采样、段首钉上一段尾部 latent。"
+              + "显存小就调小（4 秒），显存大可以调大（10~15 秒）。";
     };
     syncSegHint();
 
@@ -1509,8 +1499,9 @@ function renderDhGenPanel(c, s, d, node) {
         segSel.style.opacity = cut ? "0.5" : "";
         segSel.style.cursor = cut ? "not-allowed" : "";
         segSel.title = cut
-            ? "分镜生成模式下每段时长只读：段数 = 音频时长 ÷ 每段时长，自动计算。要改请切回「一镜到底」或直接在卡片里改单段时长。"
+            ? "分镜生成模式下本项不生效：段长/段数完全由「🎬 分段」卡片里的时长决定（卡片时长只会吸附到 5+17k 网格，不会被二次切割）。"
             : "";
+        syncSegHint();
     };
     syncSegEnable();
 
@@ -2371,7 +2362,8 @@ function openSegmentEditor(node, index) {
         const want = snapOut(Number(inFrame.value) || 0, index, overlapOf(node));
         hint.textContent = `实际生效 ${want} 帧 = ${secText(want)}`
             + `（卡片 ${CARD_MIN_SEC}~${CARD_MAX_SEC} 秒 · 网格 5+17k：${loFrame}~${hiFrame} 帧）`
-            + "　·　左边「参考图」就是本段的 <Picture 1>（分镜生成只认卡片图，不用节点端口图）";
+            + "　·　左边「参考图」就是本段的 <Picture 1>（分镜生成只认卡片图，不用节点端口图）"
+            + "　·　要用配角：请把配角也放进这张参考图，并在提示词里保留 <Subject 2> 那一行";
     }
     updHint();
 
@@ -2420,9 +2412,9 @@ function openSegmentEditor(node, index) {
         b.addEventListener("mousedown", (e) => e.stopPropagation());
         return b;
     };
-    const bTalk = mkPromptBtn("默认口播文本", "填入默认口播六段式提示词（覆盖上/中/下三框）");
-    const bStory = mkPromptBtn("默认剧情文本",
-        "填入默认剧情六段式提示词：延续参考图里的剧情场景，输入音频只作背景音乐，人物不对口型、不说话不唱歌");
+    const bTalk = mkPromptBtn("添加口播文本", "填入默认口播 / 演唱六段式提示词（覆盖上/中/下三框）");
+    const bStory = mkPromptBtn("添加剧情文本",
+        "填入万能剧情六段式模板：前 3 段是通用骨架，剧情写在 detailed_description 的（在此填写…）里；输入音频只作背景音乐");
     const bImport = mkPromptBtn("导入自定文本", "从本地导入一份六段式提示词（.txt/.md）");
     const bCopy = mkPromptBtn("复制文本内容", "复制完整提示词（上+中+下）到剪贴板");
     btnRow.append(bTalk, bStory, bImport, bCopy);
@@ -2493,11 +2485,11 @@ function openSegmentEditor(node, index) {
 
     // ── 提示词按钮 ──
     bTalk.addEventListener("click", () => {
-        if (currentFull().trim() && !window.confirm("用「默认口播文本」覆盖当前提示词？")) return;
+        if (currentFull().trim() && !window.confirm("用「添加口播文本」的默认占位覆盖当前提示词？")) return;
         fillAll(DH_DEFAULT_PROMPT);
     });
     bStory.addEventListener("click", () => {
-        if (currentFull().trim() && !window.confirm("用「默认剧情文本」覆盖当前提示词？")) return;
+        if (currentFull().trim() && !window.confirm("用「添加剧情文本」的默认占位覆盖当前提示词？")) return;
         fillAll(DH_DEFAULT_PROMPT_STORY);
     });
     bImport.addEventListener("click", () => {

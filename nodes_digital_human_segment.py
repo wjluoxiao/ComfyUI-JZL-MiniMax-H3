@@ -58,70 +58,58 @@ from .nodes_character_swap import (
 TAG = "数字人分段"
 DEFAULT_OUT_PREFIX = "视频/数字人分段"
 
-# 默认共用提示词：通用六段式（口播）。面板里的窗口会复用同一份提示词，
-# 所以不写镜头编号、不写时间码。
-DEFAULT_PROMPT = "\n".join([
-    "[SHOT_START]",
-    "",
-    "===H3_PROMPT===",
-    "subject_definitions:",
-    "<Subject 1> 是 <Picture 1> 中的人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰"
-    "全部以 <Picture 1> 为准；<Picture 1> 是画面内容初始画面。",
-    "本片只有 <Subject 1> 一个出镜人。",
-    "",
-    "summary:",
-    "[reference generation + audio driven] 参考图里的人担任主讲人，对着镜头自然讲话；"
-    "口型、换气、停顿、神态与简单手势严格跟随输入的音频，外观与身高体型以 <Picture 1> 为准。",
-    "",
-    "retention_analysis:",
-    "<Picture 1>: fully_preserved —— 身份与外观（长相、发型、服装、配饰、配色）。",
-    "输入音频: fully_preserved —— 人声、语气、节奏、字句与总时长一字不改，口型严格跟着它走。",
-    "镜头与场景: fully_preserved —— 机位完全固定，景别、景深、构图、背景与灯光全程静止稳定，"
-    "无任何镜头运动或切换。",
-    "",
-    "detailed_description:",
-    "<Subject 1> 正面对着镜头自然讲话，状态松弛真实，如同日常面对面交流。"
-    "张嘴咬字、换气、口型开合与音频逐字精准对齐，嘴型幅度与语速、音节长度匹配，"
-    "不做与音频无关的说话或念白；眼神专注看向镜头，面部微表情与语气起伏自然同步，句间呼吸停顿自然。"
-    "允许配合说话节奏做出克制、简单的日常手部动作（如单手轻抬示意、指尖微动或自然手势强调），"
-    "但禁止大幅度肢体动作、剧烈晃动、大幅转身或夸张挥臂，上半身保持稳重克制。"
-    "发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。"
-    "机位完全固定不动（static camera），无推拉摇移，不切换镜头、不加转场；"
-    "背景完全静止稳定，不与人物抢视线。"
-    "灯光均匀、主体清晰，人脸不过曝、无光斑。"
-    "画面里只有 <Subject 1> 一个人，不出现第二个出镜人，不出现弹幕、字幕、文字与角标。",
-    "",
-    "[Shot 1] 机位完全固定，<Subject 1> 对着镜头自然讲话并辅以简单的手部动作，口型与音频同步。",
-    "",
-    "overall_soundscape: 人声与环境声一律沿用输入音频，不重新生成、不改速度、不改音调，不加额外音效。",
-    "",
-    "non_diegetic_music: N/A",
-    "[SHOT_END]",
-])
+# 默认共用提示词：通用六段式（口播 / 演唱）。面板里的窗口会复用同一份提示词，
+# 所以只用一套 [Shot 1]、不写镜头编号与时间码（C 线 ref2va 规范）。
+DEFAULT_PROMPT = """[SHOT_START]
 
-# 剧情版默认提示词（分镜卡片的「默认剧情文本」）：
-# 延续参考图里的剧情场景，音频只当背景音乐，人物不对口型、不说话不唱歌。
+===H3_PROMPT===
+subject_definitions:
+<Subject 1> 是 <Picture 1> 中的人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰全部以 <Picture 1> 为准；<Picture 1> 是画面内容的初始画面与场景依据。
+
+summary:
+[reference generation + audio driven] <Picture 1> 里的人担任出镜人，跟随输入音频讲话或演唱；口型、换气、停顿、神态与简单手势严格跟随输入音频，外观与身高体型以 <Picture 1> 为准。
+
+retention_analysis:
+<Picture 1>: fully_preserved —— 身份与外观（长相、发型、服装、配饰、配色）。
+输入音频: fully_preserved —— 人声、语气、节奏、字句与总时长一字不改，口型严格跟着它走。
+镜头与场景: fully_preserved —— 机位固定，景别、景深、构图、背景与灯光全程稳定。
+
+detailed_description:
+<Subject 1> 正面对着镜头，跟随输入音频讲话或演唱，状态松弛真实。张嘴咬字、换气、口型开合与音频逐字精准对齐，嘴型幅度与语速、音节长度匹配；演唱时面部与眼神随旋律有克制的情绪起伏，句间呼吸与停顿自然。允许配合节奏做出克制、简单的日常手部动作（单手轻抬示意、指尖微动、自然手势强调），上半身保持稳重。发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。机位保持固定，画面构图与主体比例全程恒定。灯光均匀、主体清晰，人脸不过曝、无光斑。画面中只有 <Subject 1> 一位出镜人，画面四角与背景保持干净空白。
+
+[Shot 1] 机位固定，<Subject 1> 跟着输入音频自然讲话或演唱，口型与音频同步。
+
+overall_soundscape: 声音完全沿用输入音频（原样播放，不重新生成、不改速度、不改音调，不添加额外音效）。
+non_diegetic_music: N/A
+[SHOT_END]"""
+
+# 剧情版默认提示词（分镜卡片的「添加剧情文本」）：
+# 前 3 段是流水账骨架，剧情全部放在 detailed_description 的填空里；音频只当 BGM。
+# 只有一套 [Shot 1]、无时间码、无负向表述（C 线 ref2va 规范）。
 DEFAULT_PROMPT_STORY = """[SHOT_START]
 
 ===H3_PROMPT===
 subject_definitions:
-<Subject 1> 是 <Picture 1> 中的场景人物。身份、五官、脸型、发型、发色、肤色、体型、服装与配饰全部以 <Picture 1> 为准；<Picture 1> 是画面内容的初始画面与人物场景依据。
+<Subject 1> 是 <Picture 1> 中的主角，（填写主角描述：身份 / 服装 / 体态）。
+<Subject 2> 是 <Picture 1> 中的配角，（填写配角描述：身份 / 服装 / 体态；画面只有一位出镜人时删除本行）。
 
 summary:
-[reference generation + audio reuse] 延续 <Picture 1> 里画面的剧情与场景继续发展：<Subject 1> 在原有环境里自然地活动、表演剧情；输入音频只作为背景音乐。
+[reference generation + audio reuse] 延续 <Picture 1> 中已有的画面与场景继续发展：<Subject 1> 与 <Subject 2> 在原有环境里按本段剧情自然活动；输入音频只作为背景音乐。
 
 retention_analysis:
-<Picture 1>: fully_preserved —— 身份与外观（长相、发型、服装、配饰、配色）与画面场景。
+<Picture 1>: fully_preserved —— 人物的身份与外观（长相、发型、服装、配饰、配色）与画面场景。
 输入音频: fully_preserved —— 仅作为背景音乐（BGM），内容、节奏与时长一字不改。
 
 detailed_description:
-<Subject 1> 延续 <Picture 1> 里正在发生的剧情继续表演：在原有场景中就位活动，动作与情绪承接画面已有的状态，自然推进。禁止对着镜头说话、禁止对口型、禁止唱歌，禁止出现与音频节奏同步的唇形变化；面部只表现剧情所需的日常肢体动作（如转身、走动、抬手示意）。发型、服装与配饰造型全程锁定，不因动作而变款式、变色或变长度。灯光均匀、主体清晰，人脸不过曝、无光斑。不出现弹幕、字幕、文字与角标。
+<Subject 1> （填写主角剧情走向…），动作连贯可见。
+<Subject 2> （填写配角剧情走向…），动作连贯可见；没有配角时删除本行。
+两人之间的位置与朝向保持自然，（填写互动关系，例如：隔着一张木桌相对而坐，偶尔对视）。
+画面中只有 <Subject 1> 与 <Subject 2> 两位出镜人，动作连贯可见；灯光均匀、主体清晰，人脸不过曝、无光斑，画面四角与背景保持干净空白。
 
-[Shot 1] <Subject 1> 在 <Picture 1> 的既有场景里延续剧情自然活动。
+[Shot 1] <Subject 1> 与 <Subject 2> 在既有场景中（在此填写一句话概括本段画面）。
 
-overall_soundscape: 输入音频原样作为本段背景音乐播放，不重新生成、不改速度、不改音调，不添加额外音效；人物不发出与音频同步的说话或歌唱声。
-
-non_diegetic_music: 输入音频即本段背景音乐（BGM），原样保留。
+overall_soundscape: 声音完全沿用输入音频（原样播放，不重新生成、不改速度、不改音调，不添加额外音效）。
+non_diegetic_music: 背景音乐即输入音频本身，原样保留。
 [SHOT_END]"""
 
 MODE_LONG = "一镜到底"
@@ -645,25 +633,47 @@ def _snap_out(frames, index, overlap):
     return int(17 * k)
 
 
+def _snap_out_down(frames, index, overlap):
+    """把帧数「向下」吸附到合法输出帧数（用于把某段截到剩余音频长度）。"""
+    try:
+        want = int(frames or 0)
+    except Exception:
+        want = 0
+    lo, hi = _seg_out_limits(index, overlap)
+    want = min(hi, int(want))
+    if want < lo:
+        return 0                      # 剩余长度连一段最小都装不下 → 这一段放不进去
+    if index == 0:
+        out = 5 + 17 * ((want - 5) // 17)
+    else:
+        out = 17 * (want // 17)
+    return int(out) if out >= lo else 0
+
+
 def _normalize_segments(specs, total, overlap, default_prompt="", default_ref=1):
     """把面板给的段列表规范化成「首尾相接、不重不漏」的分段计划。
 
-    specs: [{"frames": 输出帧数, "prompt": 该段提示词, "ref": 参考图序号(1基),
-             "first": 首帧图路径, "last": 尾帧图路径}, ...]
+    spec 的 frames 是用户在小卡片里设定的**输出帧数**，必须原样生效：
+      · 不超过单段上限 → 就按它（只做 5+17k 网格吸附），绝不按「每段时长」再切一刀；
+      · 超过单段上限 → 均分成几个子段（模型单次调用的物理上限）；
+      · 超出音频长度 → 该卡片整张丢弃（UI 上本来就标红「未使用」），
+        **绝不**回头把前面已经定好的卡片缩短。
+    只有「所有卡片加起来还没铺满音频」时才往后补默认段。
+
     返回 [(pos, gen_len, head, out_len, prompt, ref, first, last)]。
     """
     total = int(total)
     overlap = max(0, int(overlap))
     specs = [s for s in (specs or []) if isinstance(s, dict)]
+    user_specs = bool(specs)      # 面板卡片（用户设定的时长）→ 一律不补段、不改前面的段
     if not specs:
         specs = [{"frames": total, "prompt": default_prompt, "ref": default_ref,
                   "first": "", "last": ""}]
 
     items = []
+    remaining = total
     for s in specs:
-        # 音频已经装满了：面板里剩下的段（UI 上标红「未使用」）直接不参与采样，
-        # 绝不能反过来把前面几段压缩成碎段（那会让每段只剩 17 帧）。
-        if sum(it["out"] for it in items) >= total:
+        if remaining <= 0:
             break
         try:
             want = int(s.get("frames") or 0)
@@ -673,30 +683,64 @@ def _normalize_segments(specs, total, overlap, default_prompt="", default_ref=1)
         ref = max(1, int(s.get("ref") or default_ref))
         first = str(s.get("first") or "").strip()
         last = str(s.get("last") or "").strip()
-        idx = len(items)
-        _lo, hi = _seg_out_limits(idx, overlap)
-        if want <= hi:
-            items.append({"out": _snap_out(want, idx, overlap), "prompt": prompt, "ref": ref,
+        idx0 = len(items)
+        _lo, hi = _seg_out_limits(idx0, overlap)
+
+        if user_specs:
+            # 卡片时长就是最终段长：只做 5+17k 网格吸附 + 截到剩余音频，
+            # 绝不按「每段时长」再切一刀，也不因为「超过单段上限」拆段
+            # （太长时由窗口化采样处理，段内依然是整段一次混合）。
+            out = _snap_out(want, idx0, overlap)
+            if out > remaining:
+                out = _snap_out_down(remaining, idx0, overlap)
+                if out <= 0:
+                    break
+            items.append({"out": out, "prompt": prompt, "ref": ref,
                           "first": first, "last": last})
+            remaining -= out
             continue
-        # 用户填的段超过单段上限：均分成若干子段（提示词/参考图原样继承）
+
+        if want <= hi:
+            out = _snap_out(want, idx0, overlap)
+            if out > remaining:
+                # 这张卡片比剩下的音频长：只把它截到剩余长度（前面已定的段一个都不动）
+                out = _snap_out_down(remaining, idx0, overlap)
+                if out <= 0:
+                    break
+            items.append({"out": out, "prompt": prompt, "ref": ref,
+                          "first": first, "last": last})
+            remaining -= out
+            continue
+
+        # 超过模型单段上限：均分成若干子段（提示词/参考图原样继承）
         k = max(2, int(math.ceil(want / float(hi))))
         per = want / float(k)
         for j in range(k):
+            if remaining <= 0:
+                break
             idx = len(items)
+            lo, hi2 = _seg_out_limits(idx, overlap)
+            out = _snap_out(per, idx, overlap)
+            if out > remaining:
+                out = _snap_out_down(remaining, idx, overlap)
+                if out <= 0:
+                    break
             items.append({
-                "out": _snap_out(per, idx, overlap), "prompt": prompt, "ref": ref,
+                "out": out, "prompt": prompt, "ref": ref,
                 # 首帧只给第一个子段、尾帧只给最后一个子段
                 "first": first if j == 0 else "",
                 "last": last if j == k - 1 else "",
             })
+            remaining -= out
 
     def _sum():
         return sum(it["out"] for it in items)
 
-    # 不够长 → 只往后补段（绝不把用户填的段撑大）
+    # 卡片加起来没铺满音频 → 往后补默认段（默认提示词 / 参考图配置里的锚定图）
+    # ⚠️ 用户自己排的卡片不补：卡片总长短于音频 = 就生成这么长（尾部音频不参与），
+    #    这样「卡片设多少就是多少」，不会被我们偷偷加段或改段。
     guard = 0
-    while _sum() < total and guard < 4000:
+    while (not user_specs) and _sum() < total and guard < 4000:
         guard += 1
         rest = total - _sum()
         idx = len(items)
@@ -707,26 +751,37 @@ def _normalize_segments(specs, total, overlap, default_prompt="", default_ref=1)
         items.append({"out": add, "prompt": default_prompt, "ref": default_ref,
                       "first": "", "last": ""})
 
-    # 太长 → 从最后一段往前缩，缩到最小还不够就删段
+    # 兜底：补段导致超出时只缩「我们自己补的最后一段」，用户填的卡片一律不动
     guard = 0
-    while _sum() > total and guard < 8000:
+    while (not user_specs) and _sum() > total and guard < 8000:
         guard += 1
-        moved = False
-        for i in range(len(items) - 1, -1, -1):
-            lo, _hi = _seg_out_limits(i, overlap)
-            nxt = items[i]["out"] - 17
-            if lo <= nxt:
-                items[i]["out"] = nxt
-                moved = True
-                if _sum() <= total:
-                    break
-        if not moved:
-            if len(items) > 1:
-                items.pop()
-            else:
-                raise ValueError(
-                    f"音频 {total} 帧无法用当前分段时长装下（单段上限 {BATCH_FRAMES_MAX} 帧）")
-    if _sum() != total:
+        i = len(items) - 1
+        lo, _hi = _seg_out_limits(i, overlap)
+        nxt = items[i]["out"] - 17
+        if lo <= nxt:
+            items[i]["out"] = nxt
+            continue
+        if len(items) > 1:
+            items.pop()
+        else:
+            raise ValueError(f"音频 {total} 帧无法用当前分段时长装下")
+    if user_specs:
+        if _sum() <= 0:
+            raise ValueError("分镜卡片没有任何可用时长")
+        # 卡片总长略短于音频 → 只把「最后一段」往后补到音频结尾（网格以内），
+        # 前面的卡片一格都不动。补不满（超单段上限）就只生成到卡片覆盖处。
+        rest = total - _sum()
+        if rest > 0:
+            i = len(items) - 1
+            _lo2, hi2 = _seg_out_limits(i, overlap)
+            want2 = min(hi2, items[i]["out"] + rest)
+            got = _snap_out_down(want2, i, overlap)
+            if got > items[i]["out"]:
+                items[i]["out"] = got
+        if _sum() > total:
+            raise ValueError(f"分段时长与音频 {total} 帧对不上（内部规范化失败）")
+        # 卡片总长 < 音频：只生成卡片覆盖的部分（尾部音频自动不参与）
+    elif _sum() != total:
         raise ValueError(f"分段时长与音频 {total} 帧对不上（内部规范化失败）")
 
     plan, pos = [], 0
@@ -1146,9 +1201,12 @@ class JZL_MiniMaxDigitalHumanSegment(io.ComfyNode):
                  + ("" if specs is not None
                     else f"｜{gp['cross_seg']}：每批 ≤{chunk} 帧，批内按 {win_frames} 帧窗口，"
                          f"跨批钉上一批真实尾部 latent"))
+        _seg_txt = ("每段时长=卡片设置（面板「每段时长」不参与）"
+                    if cut_mode else
+                    f"分段时长 {win_frames / float(VIDEO_FPS):.2f}s（{win_frames} 帧）")
         _log.key(f"[JZL-{TAG}] 配置：{gp['mode']}｜{sd['sampler']} {sd['steps']} 步｜"
-                 f"CFG {sd['cfg']}｜分段时长 {win_frames / float(VIDEO_FPS):.2f}s"
-                 f"（{win_frames} 帧）｜重叠 {overlap} 帧｜锚定={gp['anchor']}｜"
+                 f"CFG {sd['cfg']}｜{_seg_txt}"
+                 f"｜重叠 {overlap} 帧｜锚定={gp['anchor']}｜"
                  f"段间={gp['cross_seg']}｜"
                  f"音频引导={'开' if gp['audio_guide'] else '关'}｜"
                  f"二采={'开' if sd['second']['enabled'] else '关'}｜"
@@ -1235,7 +1293,14 @@ class JZL_MiniMaxDigitalHumanSegment(io.ComfyNode):
         def _build_conds(seg_prompt, seg_ref, anchor_allowed, tail, audio_z, gen_len,
                          cw, ch, ri, rb, tag_b, first_lat=None, last_lat=None):
             """给一个采样阶段（一采 / 二采）构建整套窗口条件。"""
-            windows_ = _win.plan_windows(int(gen_len), win_frames, overlap)
+            # 分镜生成：一段 = 一张卡片，「每段时长」完全不参与 —— 窗口长度就是该段自身长度
+            # （只有超过模型单次调用上限时才被迫拆窗，那是物理限制，不是按设置二次切割）。
+            win_len = int(win_frames)
+            if specs is not None:
+                win_len = int(gen_len)
+                if win_len > BATCH_FRAMES_MAX:
+                    win_len = _snap_seg_frames(BATCH_FRAMES_MAX)
+            windows_ = _win.plan_windows(int(gen_len), win_len, overlap)
             # 分镜生成：卡片上有首帧/尾帧图时以它们为准，不再钉参考图
             #（「锚定图」在分镜模式下已废弃，参考图只提供身份，不再强推姿势）
             use_frames = (first_lat is not None) or (last_lat is not None)

@@ -1114,16 +1114,15 @@ class SegmentCardTest(unittest.TestCase):
         self.assertEqual(plan[0][6], "jzl/image/a.png")
         self.assertEqual(plan[0][7], "jzl/image/b.png")
 
-    def test_split_segment_keeps_first_on_head_last_on_tail(self):
-        """超长段被拆开时：首帧只给第一个子段、尾帧只给最后一个子段。"""
+    def test_overlong_card_is_clamped_not_split(self):
+        """卡片填的帧数超过单段上限 → 只吸附到上限，绝不拆成多段（拆段=二次切割）。"""
         segs = [{"frames": 2000, "prompt": "p", "ref": 1,
                  "first": "a.png", "last": "b.png"}]
         plan = self.SEG._normalize_segments(segs, self.SEG.align_frame_count(2000), 22, "共用", 1)
-        self.assertGreater(len(plan), 1)
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0][3], self.SEG._seg_out_limits(0, 22)[1])
         self.assertEqual(plan[0][6], "a.png")
-        self.assertEqual(plan[-1][7], "b.png")
-        self.assertTrue(all(p[6] == "" for p in plan[1:]))
-        self.assertTrue(all(p[7] == "" for p in plan[:-1]))
+        self.assertEqual(plan[0][7], "b.png")
 
     def test_prompt_is_split_into_three_boxes(self):
         """六段式 split 成 上(3段)/中(1段)/下(2段)，且能原样拼回。"""
@@ -1134,8 +1133,11 @@ class SegmentCardTest(unittest.TestCase):
                       "中框：detailed_description（含 [Shot 1]）",
                       "下框：overall_soundscape / non_diegetic_music"):
             self.assertIn(label, self.js)
-        for btn in ("默认口播文本", "默认剧情文本", "导入自定文本", "复制文本内容"):
+        for btn in ("添加口播文本", "添加剧情文本", "导入自定文本", "复制文本内容"):
             self.assertIn(btn, self.js)
+        # 旧名字必须彻底消失（否则用户会以为还是「覆盖成默认」）
+        self.assertNotIn("默认口播文本", self.js)
+        self.assertNotIn("默认剧情文本", self.js)
 
     def test_window_cond_supports_last_frame_anchor(self):
         """尾帧图走 minimax_keyframes 的第二个 keyframe（窗口内索引）。"""
@@ -1187,6 +1189,11 @@ class SegmentCardTest(unittest.TestCase):
 
     def test_card_subtitle_shows_reference_image(self):
         self.assertIn('const frameTxt = seg.first ? "参考图" : "⚠ 无参考图";', self.js)
+
+    def test_card_editor_hints_about_supporting_role(self):
+        """卡片编辑窗要提示：要用配角得把配角也放进这张参考图。"""
+        self.assertIn("要用配角：请把配角也放进这张参考图", self.js)
+        self.assertIn("并在提示词里保留 <Subject 2> 那一行", self.js)
 
 
 if __name__ == "__main__":
@@ -1297,8 +1304,6 @@ class SegmentStoryPromptTest(unittest.TestCase):
     def test_story_prompt_is_bgm_only(self):
         txt = self.SEG.DEFAULT_PROMPT_STORY
         self.assertIn("背景音乐", txt)
-        for ban in ("禁止对着镜头说话", "禁止对口型", "禁止唱歌"):
-            self.assertIn(ban, txt)
         self.assertIn("[SHOT_START]", txt)
         self.assertTrue(txt.rstrip().endswith("[SHOT_END]"))
         self.assertIn("===H3_PROMPT===", txt)
@@ -1306,11 +1311,43 @@ class SegmentStoryPromptTest(unittest.TestCase):
         for key in ("subject_definitions:", "summary:", "retention_analysis:",
                     "detailed_description:", "overall_soundscape:", "non_diegetic_music:"):
             self.assertIn(key, txt)
-        self.assertIn("[Shot 1] ", txt)
-        # 三个切分点必须各只有一处，否则卡片的 上/中/下 会切错位
+        # C 线规范：只有一套 [Shot 1]、无时间码、无负向表述
+        self.assertEqual(txt.count("[Shot 1]"), 1)
+        self.assertNotIn("[Shot 1] 在画面场景中", txt)      # 不许留残句的第二套 Shot
+        for bad in ("不要", "禁止", "不能", "不得"):
+            self.assertNotIn(bad, txt, bad)
+        # 三个切分点各只出现一次
         lines = [ln.strip() for ln in txt.splitlines()]
         for key in ("detailed_description:", "overall_soundscape:"):
             self.assertEqual(sum(1 for ln in lines if ln.startswith(key)), 1, key)
+
+    def test_story_prompt_is_a_fill_in_template(self):
+        """前 3 段是通用骨架，剧情全部落在 detailed_description 的填空里。"""
+        txt = self.SEG.DEFAULT_PROMPT_STORY
+        head, _, tail = txt.partition("detailed_description:")
+        body = tail.partition("overall_soundscape:")[0]
+        # 填空都在 detailed_description 段里（subject_definitions 只留「描述/剧情」提示语）
+        self.assertGreaterEqual(body.count("（填写"), 2)
+        self.assertIn("（在此填写", body)
+        self.assertIn("（填写主角剧情走向", body)
+        self.assertIn("（填写配角剧情走向", body)
+        # 主角 + 配角都来自同一张参考图；配角行必须写明「没有配角时删除」
+        self.assertIn("<Subject 1>", txt)
+        self.assertIn("<Subject 2>", txt)
+        self.assertIn("没有配角时删除本行", txt)
+        self.assertNotIn("<Picture 2>", txt)
+
+    def test_talk_prompt_covers_speaking_and_singing(self):
+        """口播模板同时覆盖「讲话」与「演唱」，且只锁一张参考图。"""
+        txt = self.SEG.DEFAULT_PROMPT
+        self.assertIn("讲话或演唱", txt)
+        self.assertIn("<Picture 1>", txt)
+        self.assertNotIn("<Picture 2>", txt)
+        self.assertEqual(txt.count("[Shot 1]"), 1)
+        self.assertNotIn("[Shot 2]", txt)
+        for bad in ("不要", "禁止", "不能", "不得"):
+            self.assertNotIn(bad, txt, bad)
+        self.assertIn("non_diegetic_music: N/A", txt)
 
     def test_story_button_fills_story_prompt(self):
         self.assertIn("fillAll(DH_DEFAULT_PROMPT_STORY);", self.js)
@@ -1514,3 +1551,62 @@ class SegmentPanelHeightTest(unittest.TestCase):
         self.assertIn("flex:0 1 auto;min-height:26px;display:block;", self.js)
         # 「实际时长」行不许抢高度（否则会跟波形抢，波形被压到最低）
         self.assertIn('const durTag = el("div", "flex:0 0 auto;font-size:10px;color:#7fb0ff;text-align:right;"', self.js)
+
+
+class SegmentCardDrivesLengthTest(unittest.TestCase):
+    """分镜生成：段长完全由卡片决定，面板「每段时长」不参与、也不许二次切割。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.SEG = _load("nodes_digital_human_segment")
+        if cls.SEG is None:
+            raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
+        cls.py = _read("nodes_digital_human_segment.py")
+
+    def _plan(self, frames, total=736, overlap=22):
+        segs = [{"frames": f, "prompt": f"p{i}"} for i, f in enumerate(frames)]
+        return self.SEG._normalize_segments(segs, total, overlap, "共用", 1)
+
+    def test_cards_keep_their_own_length(self):
+        """三张卡片 238/306/170 → 三段，各段输出帧数就是卡片值（只做 5+17k 吸附）。"""
+        plan = self._plan([238, 306, 170])
+        self.assertEqual(len(plan), 3)
+        self.assertEqual([p[3] for p in plan[:2]], [243, 306])
+        self.assertEqual([p[4] for p in plan], ["p0", "p1", "p2"])
+        self.assertEqual(sum(p[3] for p in plan), 736)
+
+    def test_last_card_absorbs_audio_remainder(self):
+        """卡片总和略短于音频 → 只把最后一张补到音频结尾，前面的卡片一格不动。"""
+        plan = self._plan([238, 306, 170])      # 717 → 音频 736
+        self.assertEqual([p[3] for p in plan[:2]], [243, 306])
+        self.assertEqual(plan[-1][3], 187)
+        self.assertEqual(sum(p[3] for p in plan), 736)
+
+    def test_extra_cards_dropped_never_shrink_earlier(self):
+        """卡片总长超过音频 → 后面的卡片整张丢弃，绝不回头缩短前面的卡片。"""
+        plan = self._plan([238, 464, 464])
+        self.assertEqual(len(plan), 2)
+        self.assertEqual(plan[0][3], 243)          # 第一张原样
+        self.assertLessEqual(sum(p[3] for p in plan), 736)
+
+    def test_no_padding_when_cards_are_short(self):
+        """只有两张卡片 → 就生成两段，不会偷偷补默认段。"""
+        plan = self._plan([238, 306])
+        self.assertEqual(len(plan), 2)
+        self.assertEqual([p[4] for p in plan], ["p0", "p1"])
+
+    def test_auto_mode_still_fills_whole_audio(self):
+        """没有卡片（自动切）时仍然精确铺满音频。"""
+        plan = self.SEG._normalize_segments([], 736, 22, "共用", 1)
+        self.assertEqual(sum(p[3] for p in plan), 736)
+
+    def test_window_length_is_the_card_length(self):
+        """分镜生成时的窗口长度 = 该卡片段长（不再用面板「每段时长」）。"""
+        py = self.py
+        self.assertIn("if specs is not None:", py)
+        self.assertIn("win_len = int(gen_len)", py)
+        self.assertIn("windows_ = _win.plan_windows(int(gen_len), win_len, overlap)", py)
+        # 一镜到底仍然用面板的分段时长
+        self.assertIn("win_len = int(win_frames)", py)
+        # 「每段时长」的日志在分镜生成下要明确写「不参与」
+        self.assertIn("每段时长=卡片设置（面板「每段时长」不参与）", py)
