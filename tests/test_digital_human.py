@@ -266,16 +266,17 @@ class DigitalHumanPanelTest(unittest.TestCase):
         self.assertIn("stepperControl(opts.value, opts, onChange)", self.src)
 
     def test_audio_element_is_never_squashed(self):
-        """原生 <audio> 有 ~54px 最小高度，写死 height:30px 会只剩一截。"""
-        self.assertIn("flex:0 0 auto;min-height:32px;", self.src)
-        self.assertNotIn('style.cssText = "width:100%;height:30px', self.src)
+        """原生 <audio> 有 ~54px 最小高度，写死固定高度会只剩一截。"""
+        self.assertIn('audioEl.style.cssText = "width:100%;display:block;flex:0 0 auto;min-height:32px;"', self.src)
+        m = re.search(r"audioEl\.style\.cssText = \"([^\"]*)\"", self.src)
+        self.assertIsNotNone(m)
+        self.assertIsNone(re.search(r"(^|;)\s*height:", m.group(1)), "audio 不能写死 height")
 
     def test_panel_fills_node_with_one_growing_box(self):
         """面板撑满节点；只有「提示词框 / 分段框」flex:1 撑到下边栏，状态行固定高。"""
         self.assertIn('getHeight: () => "100%"', self.src)
         self.assertIn('"height:100%", "min-height:0"', self.src)
-        self.assertIn('"flex:1 1 auto;min-height:88px;overflow:hidden;"', self.src)
-        self.assertIn('"flex:1 1 auto;min-height:80px;overflow:hidden;"', self.src)
+        self.assertEqual(self.src.count('"flex:1 1 auto;min-height:96px;overflow:hidden;"'), 2)
         self.assertIn('"white-space:pre-line", "word-break:break-all", "overflow:hidden", "min-height:26px"', self.src)
 
     def test_prompt_textarea_is_the_real_prompt(self):
@@ -288,7 +289,9 @@ class DigitalHumanPanelTest(unittest.TestCase):
     def test_cards_never_overlap(self):
         """卡片不能再靠 aspect-ratio 定高（5 列时被压成 50px 互相覆盖）：内容定高 + 区内滚动。"""
         self.assertIn('"min-height:56px"', self.src)
-        self.assertIn('"flex:1 1 auto", "min-height:0", "overflow-y:auto", "overflow-x:hidden"', self.src)
+        self.assertIn('"grid-auto-rows:minmax(56px, max-content)"', self.src)
+        self.assertIn('"flex:1 1 auto", "min-height:0", "max-height:100%",', self.src)
+        self.assertIn('"overflow-y:auto", "overflow-x:hidden", "overscroll-behavior:contain"', self.src)
 
     def test_segment_cards_are_five_per_row(self):
         """卡片每行 5 个；恢复显示时必须写 display:grid（写 "" 会退回 block → 一张占一行）。"""
@@ -570,29 +573,27 @@ class SegmentSettingsTest(unittest.TestCase):
         if cls.DH is None:
             raise unittest.SkipTest("需要 ComfyUI 环境（comfy / folder_paths）才能加载")
 
-    def test_padding_does_not_stretch_user_segment(self):
-        """用户只填第 1 段 5 秒：补齐的段要用共用提示词，且第 1 段时长不能被撑大。"""
+    def test_user_segment_is_never_stretched_or_padded(self):
+        """用户只填第 1 段 5 秒：就只生成这一段，不偷偷补段，也不撑大。"""
         total = self.DH.align_frame_count(4325)
         plan = self.DH._normalize_segments([{"frames": 120, "prompt": "开场", "ref": 2}],
                                            total, self.DH.BATCH_OVERLAP, "共用", 1)
+        self.assertEqual(len(plan), 1)
         self.assertEqual(plan[0][3], 124)              # 5.17s，没被撑到 15 秒
         self.assertEqual(plan[0][4], "开场")
         self.assertEqual(plan[0][5], 2)
-        self.assertEqual(plan[1][4], "共用")            # 自动补齐的段用共用提示词
-        self.assertGreaterEqual(min(p[3] for p in plan), 124)   # 不出现碎段
-        self.assertEqual(sum(p[3] for p in plan), total)
+        self.assertLessEqual(sum(p[3] for p in plan), total)
 
-    def test_oversized_segment_is_split_not_clamped(self):
-        """单段填 60 秒（超模型上限）：拆成若干子段，且提示词/锚定图全部保留。"""
+    def test_oversized_segment_is_clamped_not_split(self):
+        """单段填 60 秒（超模型上限）：只吸附到单段上限，不拆段（拆段=二次切割）。"""
         total = self.DH.align_frame_count(4325)
         plan = self.DH._normalize_segments(
             [{"frames": 1440, "prompt": "跳舞", "ref": 3}], total,
             self.DH.BATCH_OVERLAP, "共用", 1)
-        dance = [p for p in plan if p[4] == "跳舞"]
-        self.assertGreater(len(dance), 1, "60 秒必须被拆成多段")
-        self.assertTrue(all(p[5] == 3 for p in dance), "拆出来的子段都要保留锚定图")
-        self.assertTrue(all(p[1] <= self.DH.BATCH_FRAMES_MAX for p in plan))
-        self.assertEqual(sum(p[3] for p in plan), total)
+        self.assertEqual(len(plan), 1, "卡片时长不许被拆成多段")
+        self.assertEqual(plan[0][3], self.DH._seg_out_limits(0, self.DH.BATCH_OVERLAP)[1])
+        self.assertEqual(plan[0][4], "跳舞")
+        self.assertEqual(plan[0][5], 3)
 
     def test_bad_or_empty_settings_fall_back(self):
         for raw in ("", "{}", "not json", '{"segments":[]}', '{"segments":"x"}', "[1,2]"):
@@ -607,18 +608,33 @@ class SegmentSettingsTest(unittest.TestCase):
         self.assertEqual(segs[1]["prompt"], "")
         self.assertEqual(segs[1]["ref"], 3)
 
-    def test_segments_tile_the_whole_audio(self):
+    def test_auto_segments_tile_the_whole_audio(self):
+        """没有卡片（自动切）时：段与段首尾相接、不重不漏，正好铺满整条音频。"""
+        A = self.DH.align_frame_count
+        for total in [A(t) for t in (365, 725, 1445, 4340)]:
+            plan = self.DH._normalize_segments([], total, self.DH.BATCH_OVERLAP, "base", 1)
+            self.assertEqual(sum(p[3] for p in plan), total, total)
+            pos = 0
+            for p in plan:
+                self.assertEqual(p[0], pos, total)
+                self.assertEqual(p[1] % 17, 5, total)
+                self.assertLessEqual(p[3], self.DH._seg_out_limits(len(plan) - 1, self.DH.BATCH_OVERLAP)[1] + 17)
+                pos += p[3]
+
+    def test_card_plan_is_contiguous_and_within_limits(self):
+        """有卡片时：首尾相接、每段都不超单段上限、总长不超过音频。"""
         A = self.DH.align_frame_count
         for total in [A(t) for t in (365, 725, 1445, 4340)]:
             for sizes in ((300,), (300, 300), (500, 200, 200), (124, 124, 124), (17, 17, 17)):
                 specs = [{"frames": f, "prompt": f"p{i}", "ref": 1} for i, f in enumerate(sizes)]
                 plan = self.DH._normalize_segments(specs, total, self.DH.BATCH_OVERLAP, "base", 1)
-                self.assertEqual(sum(p[3] for p in plan), total, (total, sizes))
+                self.assertLessEqual(sum(p[3] for p in plan), total, (total, sizes))
+                self.assertGreater(len(plan), 0, (total, sizes))
                 pos = 0
-                for p in plan:
+                for i, p in enumerate(plan):
                     self.assertEqual(p[0], pos, (total, sizes))
                     self.assertEqual(p[1] % 17, 5, (total, sizes))
-                    self.assertLessEqual(p[1], self.DH.BATCH_FRAMES_MAX, (total, sizes))
+                    self.assertLessEqual(p[3], max(self.DH._seg_out_limits(i, self.DH.BATCH_OVERLAP)), (total, sizes))
                     pos += p[3]
 
     def test_each_segment_keeps_its_own_prompt_and_ref(self):
@@ -792,8 +808,8 @@ class DefaultPromptTest(unittest.TestCase):
     def test_prompt_is_audio_driven_speech(self):
         """默认提示词必须写清「照音轨自然讲话 + 口型对齐 + 机位固定」，只用 <Picture 1> 的身份。"""
         text = self.DH.DEFAULT_PROMPT
-        for needle in ("主讲人", "自然讲话", "口型", "音频", "<Picture 1>", "<Subject 1>",
-                       "机位完全固定"):
+        for needle in ("讲话或演唱", "口型", "音频", "<Picture 1>", "<Subject 1>",
+                       "机位"):
             self.assertIn(needle, text, needle)
         # 面板窗口复用同一份提示词 → 不许写死镜头编号或时间码
         self.assertNotIn("[Shot 2]", text)
@@ -1437,9 +1453,11 @@ class SegmentRefImageOptionalTest(unittest.TestCase):
         """min=0 → ref_image_0..N 全部 optional，不接端口图也能排队。"""
         self.assertEqual(self._template_min(self.SEG.JZL_MiniMaxDigitalHumanSegment), 0)
 
-    def test_formal_node_keeps_required_ref_image(self):
-        """正式节点（口播/MV）没动：仍然要求接第 1 张参考图。"""
-        self.assertEqual(self._template_min(self.DH.JZL_MiniMaxDigitalHuman), 1)
+    def test_formal_node_matches_segment_node(self):
+        """两个节点代码完全一致：正式节点的参考图同样全部可选。"""
+        self.assertEqual(self._template_min(self.DH.JZL_MiniMaxDigitalHuman), 0)
+        self.assertEqual(self._template_min(self.DH.JZL_MiniMaxDigitalHuman),
+                         self._template_min(self.SEG.JZL_MiniMaxDigitalHumanSegment))
 
     def test_execute_tolerates_no_ref_images(self):
         py = _read("nodes_digital_human_segment.py")
@@ -1459,12 +1477,16 @@ class SegmentRefImageOptionalTest(unittest.TestCase):
         self.assertNotIn("REF_VIDEO_MAX", py)
         self.assertNotIn("REF_AUDIO_MAX", py)
 
-    def test_formal_node_keeps_video_and_audio_ports(self):
-        """正式节点（口播/MV）不动：仍然保留参考视频帧 / 参考音频端口。"""
+    def test_formal_node_has_no_video_or_audio_ports(self):
+        """正式节点也和分段节点一样：只有 ref_images，没有参考视频 / 参考音频端口。"""
         inputs = self.DH.JZL_MiniMaxDigitalHuman.define_schema().inputs
         ids = list(inputs.keys()) if isinstance(inputs, dict) else [i.id for i in inputs]
-        self.assertIn("ref_videos", ids)
-        self.assertIn("ref_audios", ids)
+        self.assertIn("ref_images", ids)
+        self.assertNotIn("ref_videos", ids)
+        self.assertNotIn("ref_audios", ids)
+        seg_inputs = self.SEG.JZL_MiniMaxDigitalHumanSegment.define_schema().inputs
+        seg_ids = list(seg_inputs.keys()) if isinstance(seg_inputs, dict) else [i.id for i in seg_inputs]
+        self.assertEqual(ids, seg_ids, "两个节点的输入端口必须完全一致")
 
 
 class SegmentRefSlotOrderTest(unittest.TestCase):

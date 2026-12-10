@@ -755,23 +755,43 @@ def _normalize_segments(specs, total, overlap, default_prompt="", default_ref=1)
     guard = 0
     while (not user_specs) and _sum() > total and guard < 8000:
         guard += 1
-        i = len(items) - 1
-        lo, _hi = _seg_out_limits(i, overlap)
-        nxt = items[i]["out"] - 17
-        if lo <= nxt:
-            items[i]["out"] = nxt
+        moved = False
+        for i in range(len(items) - 1, -1, -1):
+            lo, _hi = _seg_out_limits(i, overlap)
+            nxt = items[i]["out"] - 17
+            if lo <= nxt:
+                items[i]["out"] = nxt
+                moved = True
+                if _sum() <= total:
+                    break
+        if moved:
             continue
         if len(items) > 1:
             items.pop()
         else:
             raise ValueError(f"音频 {total} 帧无法用当前分段时长装下")
+    # 自动切：删段后可能变短 → 再补一次，直到刚好等于音频长度
+    guard = 0
+    while (not user_specs) and _sum() < total and guard < 4000:
+        guard += 1
+        rest = total - _sum()
+        idx = len(items)
+        lo, hi = _seg_out_limits(idx, overlap)
+        add = _snap_out(min(hi, max(lo, rest)), idx, overlap)
+        if add <= 0 or add > hi:
+            add = hi
+        items.append({"out": add, "prompt": default_prompt, "ref": default_ref,
+                      "first": "", "last": ""})
+
     if user_specs:
         if _sum() <= 0:
             raise ValueError("分镜卡片没有任何可用时长")
         # 卡片总长略短于音频 → 只把「最后一段」往后补到音频结尾（网格以内），
         # 前面的卡片一格都不动。补不满（超单段上限）就只生成到卡片覆盖处。
         rest = total - _sum()
-        if rest > 0:
+        # 只吸收「小尾巴」（剩余不足最后一段自身长度）；差距很大说明用户就是排得短，
+        # 绝不把用户填的段撑大。
+        if 0 < rest < items[-1]["out"]:
             i = len(items) - 1
             _lo2, hi2 = _seg_out_limits(i, overlap)
             want2 = min(hi2, items[i]["out"] + rest)
