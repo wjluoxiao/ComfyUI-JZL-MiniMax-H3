@@ -159,8 +159,6 @@ SEG_SECONDS_MAX = BATCH_FRAMES_MAX / 24.0
 OVERLAP_CHOICES = (5, 22, 39, 56)
 # 参考素材上限（与 ComfyUI 自带的 MiniMax H3 参考编码一致）
 REF_IMAGE_MAX = 9
-REF_VIDEO_MAX = 3
-REF_AUDIO_MAX = 3
 
 # ── 节点配置默认值（与前端 dhDefaults() 的 gen_params / sample_decode 同构）──
 _DH_DEFAULTS = {
@@ -1001,14 +999,6 @@ class JZL_MiniMaxDigitalHumanSegment(io.ComfyNode):
                                       io.Image.Input("ref_image", tooltip="参考图（<Picture N>）：人物、场景、道具都放这里；"
                                                                           "分镜生成模式下每段用卡片里的参考图，这里可以不接"),
                                       prefix="ref_image_", min=0, max=REF_IMAGE_MAX)),
-                io.Autogrow.Input("ref_videos", optional=True,
-                                  template=io.Autogrow.TemplatePrefix(
-                                      io.Image.Input("ref_video", tooltip="参考视频帧（<Video N>，24fps，2~15 秒）：动作/运镜参考"),
-                                      prefix="ref_video_", min=0, max=REF_VIDEO_MAX)),
-                io.Autogrow.Input("ref_audios", optional=True,
-                                  template=io.Autogrow.TemplatePrefix(
-                                      io.Audio.Input("ref_audio", tooltip="参考音频（<Audio N>）：音色参考"),
-                                      prefix="ref_audio_", min=0, max=REF_AUDIO_MAX)),
                 io.String.Input("prompt", multiline=True, default=DEFAULT_PROMPT, display_name="共用提示词",
                                 tooltip="所有段默认使用这份 H3 六段式提示词（默认已填好「照音轨唱歌/演讲」的通用版）；"
                                         "分段面板里单独填写的段会覆盖它"),
@@ -1052,15 +1042,12 @@ class JZL_MiniMaxDigitalHumanSegment(io.ComfyNode):
     def execute(cls, model, clip, vae, audio_vae, prompt="", segment_settings="",
                 story_name=DEFAULT_OUT_PREFIX, manager_settings="",
                 audio=None, audio_file="none", start_time=0.0, duration=0.0,
-                duration_display="", ref_images=None, ref_videos=None,
-                ref_audios=None) -> io.NodeOutput:
+                duration_display="", ref_images=None) -> io.NodeOutput:
         cfg = _parse_dh_settings(manager_settings)
         gp, sd = cfg["gen_params"], cfg["sample_decode"]
         save_segments = bool(cfg["save"]["segments"])
 
         imgs = _autogrow_list(ref_images)
-        vids = _autogrow_list(ref_videos)
-        auds = _autogrow_list(ref_audios)
         # 参考图检查放到分段计划之后：分镜生成允许「只用卡片里的参考图、不接端口图」
 
         # ── 音频：优先用接进来的 AUDIO，否则读「音频文件」，再按开始时间/时长切片 ──
@@ -1152,7 +1139,7 @@ class JZL_MiniMaxDigitalHumanSegment(io.ComfyNode):
         _log.key(f"[JZL-{TAG}] 音频 {seconds:.2f} 秒 → {frames} 帧（对齐 {total} 帧 = "
                  f"{total / float(VIDEO_FPS):.2f} 秒）")
         _log.key(f"[JZL-{TAG}] 画布 {width}×{height}｜锚定图 {iw}×{ih}｜{gp['megapixels']} MP")
-        _log.key(f"[JZL-{TAG}] 参考：图 {len(imgs)} 张｜视频 {len(vids)} 段｜音频 {len(auds)} 条")
+        _log.key(f"[JZL-{TAG}] 参考：图 {len(imgs)} 张（分镜生成按卡片图计）")
         _log.key(f"[JZL-{TAG}] 分段：{len(plan)} 段"
                  + ("" if len(plan) == 1 else f"（段间重叠 {seam_overlap} 帧）")
                  + f"｜来源={'分段面板' if specs is not None else '按音频长度自动切'}"
@@ -1183,13 +1170,13 @@ class JZL_MiniMaxDigitalHumanSegment(io.ComfyNode):
             _encode_ref_to_video(
                 clip, vae, audio_vae, (prompt or base_prompt), cw, ch, int(length),
                 ref_images=(imgs if imgs_override is None else imgs_override),
-                ref_videos=vids, ref_video_audios=[], ref_audios=auds,
+                ref_videos=[], ref_video_audios=[], ref_audios=[],
                 defer=holder)
             return holder[0]["ref_items"], holder[0]["ref_blocks"]
 
         # 分镜生成且没接端口图时，参考块完全由每段的卡片图决定 → 不做这次全局编码
         _t = time.time()
-        if imgs or vids or auds or not cut_mode:
+        if imgs or not cut_mode:
             ref_items, ref_blocks = _encode_refs_at(width, height, plan[0][1])
         else:
             ref_items, ref_blocks = [], []

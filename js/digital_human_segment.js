@@ -35,6 +35,10 @@ const SEG_MIN_FRAMES = 39;
 const SEG_MAX_FRAMES = 362;
 const OVERLAP = 22;
 const BTN_H = 32;
+// 节点最小尺寸：面板内容（音频区 + 两排按钮 + 方案行 + 提示词/分段框）至少要这么高，
+// 否则框会被挤出节点。撑到这个尺寸后，滚动只发生在提示词框 / 卡片区内部。
+const MIN_NODE_W = 500;
+const MIN_NODE_H = 800;
 const ZOOM_KEY = "jzl_text_zoom";
 const ZOOM_MIN = 10;
 const ZOOM_MAX = 22;
@@ -659,7 +663,8 @@ const DH_BOX_CSS = [
 function buildNodePanel(node) {
     const wrap = el("div", [
         "display:flex", "flex-direction:column", "gap:8px", "padding:2px 0",
-        "box-sizing:border-box", "width:100%", "height:100%", "min-height:0", "overflow:hidden",
+        "box-sizing:border-box", "width:100%", "height:100%", "min-height:0",
+        "overflow:hidden",
         "background:transparent",
     ].join(";"));
     wrap.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -734,7 +739,7 @@ function buildNodePanel(node) {
     // ⑤ 提示词框（一镜到底）：自己画 textarea，才能紧贴上面的按钮框、并撑满到节点下边栏
     const promptBox = el("div", DH_BOX_CSS);
     promptBox.style.cssText += ";display:flex;flex-direction:column;gap:4px;"
-        + "flex:1 1 auto;min-height:88px;overflow:hidden;";
+        + "flex:1 1 auto;min-height:96px;overflow:hidden;";
     promptBox.addEventListener("pointerdown", (e) => e.stopPropagation());
     // 标签行：左边「📝 提示词」，右端两个小按钮（默认文本 / 复制文本），与短剧创作节点同款
     const promptHead = el("div", "flex:0 0 auto;display:flex;align-items:center;gap:6px;");
@@ -829,7 +834,7 @@ function buildNodePanel(node) {
     // ⑥ 分段区：单独一块框（标题 + 卡片网格），撑满剩余高度 → 吸附节点下边栏
     const segBox = el("div", DH_BOX_CSS);
     segBox.style.cssText += ";display:flex;flex-direction:column;gap:6px;"
-        + "flex:1 1 auto;min-height:80px;overflow:hidden;";
+        + "flex:1 1 auto;min-height:96px;overflow:hidden;";
     segBox.addEventListener("pointerdown", (e) => e.stopPropagation());
 
     const segHead = el("div", "flex:0 0 auto;display:flex;align-items:center;gap:6px;");
@@ -867,9 +872,12 @@ function buildNodePanel(node) {
     segBox.appendChild(segHead);
 
     const cards = el("div", [
-        "flex:1 1 auto", "min-height:0", "overflow-y:auto", "overflow-x:hidden",
+        "flex:1 1 auto", "min-height:0", "max-height:100%",
+        "overflow-y:auto", "overflow-x:hidden", "overscroll-behavior:contain",
         "display:grid", "grid-template-columns:repeat(5, minmax(0, 1fr))",
-        "grid-auto-rows:minmax(0, auto)", "gap:6px", "align-content:start", "padding-right:2px",
+        // ⚠️ 行高不能用 minmax(0, auto)：容器变矮时网格会把行压到 10px 以下，
+        //    卡片（min-height:56px）就互相叠在一起了。下限锁 56px → 只滚动不重叠。
+        "grid-auto-rows:minmax(56px, max-content)", "gap:6px", "align-content:start", "padding-right:2px",
     ].join(";"));
     segBox.appendChild(cards);
     wrap.appendChild(segBox);
@@ -964,7 +972,7 @@ const AUDIO_STEP = 0.05;
 
 function buildAudioBlock(node) {
     const box = el("div", [
-        "flex:0 0 auto", "display:flex", "flex-direction:column", "gap:5px",
+        "flex:0 1 auto", "min-height:158px", "display:flex", "flex-direction:column", "gap:5px",
         "padding:6px", "box-sizing:border-box", "border-radius:6px",
         "background:var(--jz-bg-raise, #26262c)", "border:1px solid var(--jz-border, #3a3a42)",
     ].join(";"));
@@ -991,7 +999,8 @@ function buildAudioBlock(node) {
 
     // 第 2 行：开始时间 / 音频时长（与「面积倍数」同款 ◀ 数值 ▶，原生上下箭头已隐藏）
     const row2 = el("div", "display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;");
-    const durTag = el("div", "flex:1 1 100%;font-size:10px;color:#7fb0ff;text-align:right;"
+    // flex:0 0 auto —— 它是音频区里的「实际时长」行，不允许抢/让高度（否则会跟波形抢空间）
+    const durTag = el("div", "flex:0 0 auto;font-size:10px;color:#7fb0ff;text-align:right;"
         + "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;", "");
     durTag.title = "按开始时间 / 音频时长切出来的实际长度";
     const mkStep = (label, name, onChange) => {
@@ -1029,8 +1038,8 @@ function buildAudioBlock(node) {
 
     // 第 4 行：波形（拖拽绿/红线调开始时间与音频时长）
     const cv = document.createElement("canvas");
-    cv.style.cssText = "width:100%;height:52px;display:block;border-radius:4px;"
-        + "background:#111;cursor:pointer;touch-action:none;";
+    cv.style.cssText = "width:100%;height:52px;flex:0 1 auto;min-height:26px;display:block;"
+        + "border-radius:4px;background:#111;cursor:pointer;touch-action:none;";
     cv.title = "拖绿线改「开始时间」，拖红线改「音频时长」，点空白处跳转试听位置";
     box.appendChild(cv);
 
@@ -1161,7 +1170,7 @@ function buildAudioBlock(node) {
         const dpr = window.devicePixelRatio || 1;
         const vm = visMap();
         const cssW = vm.cssW;
-        const cssH = Math.max(30, Math.round(cv.clientHeight || 52));
+        const cssH = Math.max(20, Math.round(cv.clientHeight || 52));
         if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
             cv.width = Math.round(cssW * dpr);
             cv.height = Math.round(cssH * dpr);
@@ -2615,6 +2624,84 @@ function openSegmentEditor(node, index) {
 //  节点初始化
 // ══════════════════════════════════════════════════════════════
 
+/** 节点尺寸下限：500 × 800（再小面板就放不下了）。 */
+function clampNodeSize(node) {
+    if (!node || node.__jzlClampingSize) return false;
+    try {
+        const cur = node.size || [0, 0];
+        const w = Math.max(MIN_NODE_W, Math.round(Number(cur[0]) || 0));
+        const h = Math.max(MIN_NODE_H, Math.round(Number(cur[1]) || 0));
+        if (w === Math.round(Number(cur[0]) || 0) && h === Math.round(Number(cur[1]) || 0)) return false;
+        node.__jzlClampingSize = true;
+        try { node.setSize?.([w, h]); } finally { node.__jzlClampingSize = false; }
+        return true;
+    } catch (_) {
+        node.__jzlClampingSize = false;
+        return false;
+    }
+}
+
+// ── 参考图输入槽排到最上面 ──────────────────────────────────────────────────
+// 后端把 ref_images 放在 optional 桶里（min=0 才能不接端口图），前端就把它排到
+// 全部 widget 型输入之后 → 图片端口跑到节点最底下。这里把 ref_images.* 挪到
+// 「第一个 widget 型输入」之前（= 模型/CLIP/VAE/源音频 那一排下面），
+// 同时保证多个端口按序号排好。autogrow 加新端口是异步的，所以多挂几次。
+
+function ensureRefSlotOrder(node) {
+    const ins = node?.inputs;
+    if (!Array.isArray(ins) || ins.length < 2) return false;
+    const isRef = (i) => !!i && String(i.name || "").startsWith("ref_images.");
+    const refs = ins.filter(isRef);
+    if (!refs.length) return false;
+    refs.sort((a, b) => (Number(a.slot ?? 0) - Number(b.slot ?? 0)));
+    const rest = ins.filter((i) => !isRef(i));
+    const at = Math.max(0, rest.findIndex((i) => i && i.widget));
+    const next = rest.slice(0, at < 0 ? rest.length : at).concat(
+        refs, rest.slice(at < 0 ? rest.length : at));
+    const same = next.length === ins.length && next.every((v, k) => v === ins[k]);
+    if (same) return false;
+    ins.splice(0, ins.length, ...next);
+    ins.forEach((i, k) => { try { i.slot = k; } catch (_) {} });
+    try { node.setDirtyCanvas?.(true, true); } catch (_) {}
+    return true;
+}
+
+/** 把面板外层容器的高度真正夹在节点内：解掉 min-height:auto + 让网格行可压缩 + 裁剪溢出。
+ *  不处理这层，`height:100%` 会按「内容高度」算 → 内容比节点高就顶出节点外（显示框溢出）。 */
+function clampPanelAncestors(container) {
+    let e = container?.parentElement;
+    let done = 0;
+    for (let i = 0; i < 8 && e && done < 3; i++, e = e.parentElement) {
+        let cs = null;
+        try { cs = getComputedStyle(e); } catch (_) { continue; }
+        if (!cs || cs.display === "contents") continue;   // 这一层没有盒子，跳过
+        done++;
+        try {
+            e.style.minHeight = "0";
+            e.style.overflow = "hidden";
+            // 网格容器默认 auto 行高会被内容撑开 → 改成可压缩的 1fr
+            if (cs.display === "grid" || cs.display === "inline-grid") {
+                e.style.gridTemplateRows = "minmax(0, 1fr)";
+            }
+        } catch (_) {}
+    }
+}
+
+/** DOM widget 的元素是稍后才挂进节点的，所以夹高度要多试几次。 */
+function schedulePanelClamp(container) {
+    for (const ms of [0, 80, 300, 1200]) {
+        setTimeout(() => { try { clampPanelAncestors(container); } catch (_) {} }, ms);
+    }
+}
+
+/** autogrow 端口是异步长出来的：立刻试一次 + 稍后再补两次。 */
+function scheduleRefSlotOrder(node) {
+    try { ensureRefSlotOrder(node); } catch (_) {}
+    for (const ms of [0, 60, 300]) {
+        setTimeout(() => { try { ensureRefSlotOrder(node); } catch (_) {} }, ms);
+    }
+}
+
 function setupPanel(node) {
     if (node.__jzlDh) return;
     ensureManagerStyle();
@@ -2643,6 +2730,9 @@ function setupPanel(node) {
         dom.options.serialize = false;
         try { delete dom.computeSize; } catch (_) { dom.computeSize = undefined; }
     }
+    // DOM widget 的祖先链默认 min-height:auto → 面板内容一旦比节点高就顶出去（显示框超出节点）。
+    // 给最近三层补 min-height:0 + overflow:hidden，高度才会被真正夹在节点内、由面板自己滚。
+    try { schedulePanelClamp(container); } catch (_) {}
 
     // 面板放到「共用提示词」上面（提示词固定留在节点表面）
     try {
@@ -2668,13 +2758,12 @@ function setupPanel(node) {
         };
     }
 
-    try {
-        if ((Number(node.size?.[1]) || 0) < 560) node.setSize?.([node.size?.[0] || 400, 560]);
-    } catch (_) {}
+    clampNodeSize(node);
 
     // 面板/音频区改动后统一走这里刷新（模式、段数、方案行、卡片摘要）
     try { node.__jzlUpdateDisplay = () => { try { renderAll(node); } catch (_) {} }; } catch (_) {}
 
+    scheduleRefSlotOrder(node);
     renderAll(node);
 }
 
@@ -2731,9 +2820,27 @@ app.registerExtension({
                     // 载入旧工作流：prompt 可能是空串 → 补默认六段式提示词
                     const pw = wOf(this, "prompt");
                     if (pw && !String(pw.value ?? "").trim()) setWidgetValue(pw, DH_DEFAULT_PROMPT);
+                    clampNodeSize(this);
+                    scheduleRefSlotOrder(this);
                     renderAll(this);
                 } catch (_) {}
             }, 0);
+            return result;
+        };
+
+        // 拖动缩放时把尺寸顶回下限（否则面板放不下、框会被挤出去）
+        const onResize = nodeType.prototype.onResize;
+        nodeType.prototype.onResize = function () {
+            const result = onResize?.apply(this, arguments);
+            try { clampNodeSize(this); } catch (_) {}
+            return result;
+        };
+
+        // 接上/断开参考图时 autogrow 会长出新的 ref_image_N 槽位 → 立刻把它排回上面
+        const onConnectionsChange = nodeType.prototype.onConnectionsChange;
+        nodeType.prototype.onConnectionsChange = function () {
+            const result = onConnectionsChange?.apply(this, arguments);
+            try { scheduleRefSlotOrder(this); } catch (_) {}
             return result;
         };
     },

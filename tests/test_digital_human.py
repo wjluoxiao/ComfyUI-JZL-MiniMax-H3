@@ -1176,7 +1176,7 @@ class SegmentCardTest(unittest.TestCase):
         self.assertNotIn('        if not imgs:\n            raise ValueError("必须接至少 1 张参考图', py)
         self.assertIn('_canvas_ref = imgs[0] if imgs else _first_card_img', py)
         # 分镜生成且没端口图时跳过全局参考块编码
-        self.assertIn("if imgs or vids or auds or not cut_mode:", py)
+        self.assertIn("if imgs or not cut_mode:", py)
         # 没有端口图时锚定图安全返回 None
         self.assertIn("        def _anchor_of(idx, cw, ch):\n            if not imgs:\n                return None", py)
 
@@ -1406,5 +1406,111 @@ class SegmentRefImageOptionalTest(unittest.TestCase):
 
     def test_execute_tolerates_no_ref_images(self):
         py = _read("nodes_digital_human_segment.py")
-        self.assertIn("ref_images=None, ref_videos=None,", py)
+        self.assertIn('duration_display="", ref_images=None) -> io.NodeOutput:', py)
         self.assertIn("imgs = _autogrow_list(ref_images)", py)
+
+    def test_video_and_ref_audio_ports_removed(self):
+        """分段节点不再有「参考视频帧 / 参考音频」端口（用不到 <Video N>/<Audio N>）。"""
+        inputs = self.SEG.JZL_MiniMaxDigitalHumanSegment.define_schema().inputs
+        ids = list(inputs.keys()) if isinstance(inputs, dict) else [i.id for i in inputs]
+        self.assertIn("ref_images", ids)
+        self.assertNotIn("ref_videos", ids)
+        self.assertNotIn("ref_audios", ids)
+        py = _read("nodes_digital_human_segment.py")
+        self.assertNotIn('io.Autogrow.Input("ref_videos"', py)
+        self.assertNotIn('io.Autogrow.Input("ref_audios"', py)
+        self.assertNotIn("REF_VIDEO_MAX", py)
+        self.assertNotIn("REF_AUDIO_MAX", py)
+
+    def test_formal_node_keeps_video_and_audio_ports(self):
+        """正式节点（口播/MV）不动：仍然保留参考视频帧 / 参考音频端口。"""
+        inputs = self.DH.JZL_MiniMaxDigitalHuman.define_schema().inputs
+        ids = list(inputs.keys()) if isinstance(inputs, dict) else [i.id for i in inputs]
+        self.assertIn("ref_videos", ids)
+        self.assertIn("ref_audios", ids)
+
+
+class SegmentRefSlotOrderTest(unittest.TestCase):
+    """参考图端口必须排在 widget 型输入之前（否则会掉到节点最底下）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = _read(os.path.join("js", "digital_human_segment.js"))
+
+    def test_helper_exists(self):
+        self.assertIn("function ensureRefSlotOrder(node) {", self.js)
+        self.assertIn("function scheduleRefSlotOrder(node) {", self.js)
+        # 插到「第一个 widget 型输入」之前
+        self.assertIn('const at = Math.max(0, rest.findIndex((i) => i && i.widget));', self.js)
+        # 挪完必须重排 slot 序号，否则连线会错位
+        self.assertIn("ins.forEach((i, k) => { try { i.slot = k; } catch (_) {} });", self.js)
+
+    def test_hooked_on_create_configure_and_connect(self):
+        """autogrow 槽位是异步长出来的：创建/载入/连线三处都要重排。"""
+        self.assertEqual(self.js.count("scheduleRefSlotOrder("), 4)  # 定义 1 + 三处调用
+        self.assertIn("try { scheduleRefSlotOrder(this); } catch (_) {}", self.js)
+        self.assertIn("nodeType.prototype.onConnectionsChange = function () {", self.js)
+
+    def test_does_not_reorder_other_inputs(self):
+        """只搬 ref_images.*，model/clip/vae/audio 等顺序必须原样。"""
+        self.assertIn('const isRef = (i) => !!i && String(i.name || "").startsWith("ref_images.");', self.js)
+        self.assertIn("const rest = ins.filter((i) => !isRef(i));", self.js)
+
+
+class SegmentPanelHeightTest(unittest.TestCase):
+    """节点太矮时面板不能溢出节点；卡片多了必须有内部滚动条。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = _read(os.path.join("js", "digital_human_segment.js"))
+
+    def test_panel_root_never_scrolls(self):
+        """整块面板不许出滚动条：只允许提示词框 / 卡片区内部滚。"""
+        m = re.search(r"function buildNodePanel\(node\) \{(.*?)\n    const grid = ", self.js, re.S)
+        self.assertIsNotNone(m, "buildNodePanel 不见了")
+        head = m.group(1)
+        self.assertIn('"overflow:hidden",', head)
+        self.assertNotIn("overflow-y:auto", head)
+
+    def test_node_has_min_size(self):
+        """节点最小 500 × 800：撑到这个尺寸面板才放得下，不需要整界面滚动。"""
+        self.assertIn("const MIN_NODE_W = 500;", self.js)
+        self.assertIn("const MIN_NODE_H = 800;", self.js)
+        self.assertIn("function clampNodeSize(node) {", self.js)
+        self.assertIn("const w = Math.max(MIN_NODE_W, Math.round(Number(cur[0]) || 0));", self.js)
+        self.assertIn("const h = Math.max(MIN_NODE_H, Math.round(Number(cur[1]) || 0));", self.js)
+        # 创建 / 拖动缩放 / 载入旧工作流 三处都要顶回下限
+        self.assertIn("clampNodeSize(node);", self.js)
+        self.assertIn("nodeType.prototype.onResize = function () {", self.js)
+        self.assertIn("try { clampNodeSize(this); } catch (_) {}", self.js)
+
+    def test_boxes_have_min_height(self):
+        """提示词框 / 分段框都有最低高度 96px（一行卡片 + 标题）。"""
+        self.assertEqual(self.js.count('+ "flex:1 1 auto;min-height:96px;overflow:hidden;";'), 2)
+
+    def test_cards_rows_never_compress_below_card_height(self):
+        """行高锁 56px：容器变矮只能滚动，不能让卡片互相叠在一起。"""
+        self.assertIn('"grid-auto-rows:minmax(56px, max-content)"', self.js)
+        self.assertNotIn('"grid-auto-rows:minmax(0, auto)"', self.js)
+        self.assertIn('"min-height:56px", "box-sizing:border-box",', self.js)
+
+    def test_cards_area_always_scrollable(self):
+        self.assertIn('"flex:1 1 auto", "min-height:0", "max-height:100%",', self.js)
+        self.assertIn('"overflow-y:auto", "overflow-x:hidden", "overscroll-behavior:contain",', self.js)
+
+    def test_ancestors_are_clamped(self):
+        """DOM widget 外层容器默认 min-height:auto，会被内容撑开 → 必须解掉并压缩网格行。"""
+        self.assertIn("function clampPanelAncestors(container) {", self.js)
+        self.assertIn('if (!cs || cs.display === "contents") continue;', self.js)
+        self.assertIn('e.style.gridTemplateRows = "minmax(0, 1fr)";', self.js)
+        self.assertIn("function schedulePanelClamp(container) {", self.js)
+        self.assertIn("for (const ms of [0, 80, 300, 1200]) {", self.js)
+        self.assertIn("try { schedulePanelClamp(container); } catch (_) {}", self.js)
+
+    def test_audio_block_can_shrink(self):
+        """节点矮的时候先压音频区（波形先缩），别把提示词/分段框顶出节点。"""
+        self.assertIn('"flex:0 1 auto", "min-height:158px", "display:flex", "flex-direction:column", "gap:5px",', self.js)
+        self.assertIn('+ "border-radius:4px;background:#111;cursor:pointer;touch-action:none;";', self.js)
+        self.assertIn("flex:0 1 auto;min-height:26px;display:block;", self.js)
+        # 「实际时长」行不许抢高度（否则会跟波形抢，波形被压到最低）
+        self.assertIn('const durTag = el("div", "flex:0 0 auto;font-size:10px;color:#7fb0ff;text-align:right;"', self.js)
