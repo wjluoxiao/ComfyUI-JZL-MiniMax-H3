@@ -167,3 +167,16 @@ window.addEventListener('error', e => console.log('ERR', e.message));
 ```
 
 也可以直接看 `window.comfyAPI.app.app.ui.settings.getSettingValue("Comfy.VueNodes.Enabled")` 确认当前处于 2.0 模式。
+
+---
+
+## 五、前端 1.61.x（ComfyUI 0.48.0）回归修复：DOM 面板冲出节点下边缘
+
+- 现象：升级后「📝 生成剧本查看器」「🎬 生成视频查看器」等带 DOM 面板的节点，内容一长就整块溢出节点下边缘（长剧本 / 多视频宫格 / 素材面板）。
+- 根因：新前端把 widget 行锁成**确定高度**（行内 `style.height` = 节点高 − chrome），行内层 grid 的 `auto` 行仍会按内容撑开。
+  `bindDomWidgetMaxHeight` 的 `calibrate()` 靠「把容器临时撑到 3000px 看节点是否跟着变高」反推 chrome；
+  新布局下节点不再跟着变高 → `rh <= eh` 判定失败 → 永远不写 `max-height` → 容器 `height:100%` 解析成内容高度。
+- 修法：`definiteRowHeight()` 检测到 widget 行有确定 px 高度时，直接按行高设置 `max-height`（`definite` 时同时设 `height`）；
+  每次 apply 重新读取，节点缩放 / 原生 widget 行显隐导致可用行高变化也能跟上。旧前端（1.55.x）继续走 3000px 探针。
+- 影响节点：`asset_manager.js` 的 4 个导演台 + 两个查看器、`short_drama_creator.js`（同款副本）、`character_swap.js`（复用前者）。
+  `digital_human*.js` 已有 `clampPanelAncestors`、`h3_media_loader.js` 有自身 `fitPanelHeight`，不受此回归影响。

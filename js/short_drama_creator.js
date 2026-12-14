@@ -349,6 +349,8 @@ function countShotBlocks(text) {
 //   · 每个 widget 排进 CSS grid 的一行；DOM widget 的 hasLayoutSize 恒为 true
 //     （deriveWidgetRenderState: typeof computeLayoutSize === 'function'，而 DOMWidgetImpl 原型就有），
 //     于是行高 = `auto` = 内容的 max-content ⇒ 内容一长（长剧本 / 视频宫格）节点就被撑到最大。
+//   · 1.61.x 起行高被前端锁成确定 px（widget 行行内 style.height = 节点高 − 固定 chrome），
+//     但行内层 grid 的 auto 行仍会被内容撑开 → 由 definiteRowHeight() 直接按行高限高。
 //   · 我们的容器 `height:100%` + 内部 `flex:1; min-height:0` 因祖先全链 `min-height:auto`
 //     拿不到确定高度 ⇒ 内部 `overflow:auto` 永远 clientHeight == scrollHeight ⇒ 没有滚动条。
 //   · 滚轮：前端 `wheelCapturedByFocusedElement(e) = e.target.closest('[data-capture-wheel="true"]')
@@ -403,8 +405,21 @@ export function bindDomWidgetMaxHeight(node, el, opts = {}) {
         } catch (_) {}
     };
 
-    // chrome = 节点根部高度 − 容器高度（与容器内容无关）。用固定 3000px 撑开容器测，
-    // 任何内容状态下都成立（早期版本用「空内容 / 4000px 两点拟合」，空内容时量不出来 → 静默失败）。
+    // 前端 1.61.x 起，widget 行被前端锁成确定高度（行内 style.height = 节点高 − 固定 chrome）。
+    // 此时容器撑到 3000px 也不会再把节点顶高（行有界、内容溢出）→ 旧探针会判定失败、永不写 max-height
+    // → 长内容直接冲出节点下边缘。所以新前端直接按「行高」限高（每次 apply 都读，chrome 变了也跟得上）。
+    const definiteRowHeight = () => {
+        try {
+            const root = rootEl();
+            if (!root) return 0;
+            const row = el.closest ? el.closest("[data-widget-name]") : null;
+            if (!row || !root.contains(row)) return 0;
+            if (!row.style || !/px$/i.test(row.style.height || "")) return 0;
+            return row.clientHeight > 0 ? row.clientHeight : 0;
+        } catch (_) { return 0; }
+    };
+
+    // 旧前端（1.55.x，行高 auto）：chrome = 节点根部高度 − 容器高度。用固定 3000px 撑开容器测。
     const calibrate = () => {
         const root = rootEl();
         if (!root) return null;                                // 经典渲染器没有 .lg-node → 不接管
@@ -431,6 +446,17 @@ export function bindDomWidgetMaxHeight(node, el, opts = {}) {
         try {
             const root = rootEl();
             if (!root) { restore(); return; }              // 经典模式：还原原生布局（含撤销已写入的 calc）
+            // 新前端（1.61.x）：widget 行有确定高度（行内 style.height）→ 直接按行高限高。
+            // 每次 apply 都重新读，节点缩放 / 原生 widget 行显隐导致可用行高变化时都能跟上。
+            const rowH = definiteRowHeight();
+            if (rowH > 0) {
+                const h = `${rowH}px`;
+                applied = true;
+                if (el.style.maxHeight !== h) el.style.maxHeight = h;
+                if (opts.definite && el.style.height !== h) el.style.height = h;
+                if (minH > 0 && el.style.minHeight !== minH + "px") el.style.minHeight = minH + "px";
+                return;
+            }
             // `--node-height` 是前端在 2.0 下写在 .lg-node 上的（= 节点高度 + 30）。
             // 拿不到它就别写 calc：否则 calc 会落到兜底值（3000px），出现「先变长再缩回」的弹簧效果。
             let vh = "";
