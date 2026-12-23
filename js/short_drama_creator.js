@@ -1793,10 +1793,13 @@ function openTextZoomEditor(title, getText, onSave, node) {
     // 剧本内容优先用纯文本 + 分段配色打开（可随时点「🎯 显示引用」切回素材名着色）
     if (hasShots) alignMode = "text";
     let bandOn = hasShots;
+    let editing = false;
+    const liveText = () => (editing ? getPromptText(editor) : String(getText() || ""));
     const renderPlain = () => {
-        if (bandOn && jzlRenderScriptBands(editor, getText())) return;
+        const _txt = liveText();
+        if (bandOn && jzlRenderScriptBands(editor, _txt)) return;
         editor.innerHTML = "";
-        editor.appendChild(document.createTextNode(getText() || ""));
+        editor.appendChild(document.createTextNode(_txt));
     };
     const renderInitial = () => {
         if (node && alignMode === "ref") renderPromptFromText(editor, getText(), node);
@@ -1810,7 +1813,7 @@ function openTextZoomEditor(title, getText, onSave, node) {
     aBtn.addEventListener("mousedown", (e) => e.stopPropagation());
     // 未保存改动跟踪：点 ×/点遮罩/ESC 关闭时自动落盘，避免「编辑完关闭就消失」
     let dirty = false;
-    editor.addEventListener("input", () => { dirty = true; });
+    editor.addEventListener("input", () => { dirty = true; editing = true; });
     aBtn.addEventListener("click", () => {
         if (alignMode === "text") {
             // 无损校验：着色只允许「换显示形式」，一个字符都不许改。
