@@ -63,22 +63,21 @@ OFFICIAL_EXAMPLES = {
         "field, elegant anamorphic bokeh, photorealistic botanical VFX, 8k."
     ),
     "minimaxh3_bullet_time": (
-        "Hollywood action blockbuster shot of a martial artist leaping across a rain-soaked neon "
-        "alleyway as time suddenly freezes, embedding:minimaxh3_bullet_time, thousands of "
-        "crystal-clear raindrops and shattered glass shards hang motionless in the air. The camera "
-        "accelerates into a fast 360-degree bullet-time orbit around the frozen subject, then "
-        "pushes toward his face with razor-sharp focus. Electric cyan-and-magenta neon color grade, "
-        "wet reflective streets, dense rain haze and a tense futuristic atmosphere. Anamorphic "
-        "lens, high-detail action VFX, photorealistic 8k."
+        "Medium wide shot in a rain-soaked alley at night, a runner leaps over a puddle, "
+        "embedding:minimaxh3_bullet_time, raindrops and kicked-up water droplets hang motionless "
+        "in mid-air while the camera orbits smoothly around the frozen subject. Wet asphalt "
+        "reflections, cool blue-and-amber streetlighting, crisp focus on the runner, natural "
+        "film grain."
     ),
     "minimaxh3_dark_magic": (
-        "Hollywood dark-fantasy wide shot of a hooded figure standing on a mossy stone altar in "
-        "an ancient ruined cathedral, embedding:minimaxh3_dark_magic, the figure raises both hands "
-        "as obsidian-black smoke coils upward and erupts into eerie violet lightning. Floating dark "
-        "runes ignite around the camera as the lens slowly cranes upward and pushes toward the "
-        "figure. Desaturated blue-black color grade with vivid ultraviolet accents, heavy fog, "
-        "deep shadows and a suffocating forbidden-ritual atmosphere. Low-key cinematic lighting, "
-        "anamorphic flare, ultra-detailed blockbuster VFX."
+        "Fast-paced low-angle shot inside a crumbling Gothic cathedral as a hooded sorcerer slams "
+        "both palms downward, embedding:minimaxh3_dark_magic, obsidian-black smoke erupts violently "
+        "from cracked stone tiles and arcs of jagged ultraviolet lightning whip outward across the "
+        "pillars. Shattered masonry, ash, and glowing dark runes blast past the lens as the camera "
+        "performs a rapid, aggressive push-in straight toward the sorcerer's glowing eyes, robes "
+        "thrashing violently in the shockwave. High-contrast desaturated blue-black shadows "
+        "shattered by searing violet flashes, crisp particle detail, frantic kinetic energy, "
+        "dramatic low-key lighting."
     ),
     "minimaxh3_fire_breath": (
         "Hollywood fantasy blockbuster low-angle shot of a colossal armored dragon perched on a "
@@ -108,13 +107,14 @@ OFFICIAL_EXAMPLES = {
         "field, elegant romantic atmosphere, anamorphic film texture, emotionally resonant 8k."
     ),
     "minimaxh3_spiral_ascent": (
-        "Hollywood epic aerial shot beginning tightly framed on a solitary traveler inside a misty "
-        "bamboo forest clearing, embedding:minimaxh3_spiral_ascent, the camera smoothly accelerates "
-        "into a sweeping corkscrew spiral, continuously rotating and rising above the treetops to "
-        "reveal endless rolling mountains. Golden sunbeams pierce through the fog while the camera "
-        "pulls higher and wider. Rich emerald-and-gold cinematic color grade, vast awe-inspiring "
-        "atmosphere, sweeping orchestral scale, fluid continuous camera motion, photorealistic "
-        "anamorphic 8k."
+        "High-speed FPV-style aerial shot snapping tightly around a lone swordsman standing on a "
+        "mossy stone ridge inside a dense misty bamboo forest, embedding:minimaxh3_spiral_ascent, "
+        "the camera rockets upward in a steep, blazing-fast corkscrew spiral, whipping around the "
+        "figure as razor-sharp bamboo stalks, swirling leaves, and wisps of fog blur violently past "
+        "the foreground. Within seconds the lens bursts explosively through the sunlit treetop "
+        "canopy into the open sky, snapping wide to reveal jagged misty mountain peaks stretching "
+        "to the horizon. Crisp motion blur on foreground foliage, piercing golden sunbeams, fierce "
+        "wind energy, dynamic high-velocity camera trajectory."
     ),
     "minimaxh3_storm_magic": (
         "Hollywood blockbuster wide shot of a lone mage on a stormy cliff above a churning ocean, "

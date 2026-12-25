@@ -90,9 +90,6 @@ class TestScanAndNotes(unittest.TestCase):
         for name, prompt in M.OFFICIAL_EXAMPLES.items():
             self.assertIn(f"embedding:{name}", prompt)
             self.assertRegex(prompt, rf"embedding:{re.escape(name)},")
-            self.assertIn("Hollywood", prompt)
-            self.assertIn("color grade", prompt)
-            self.assertIn("atmosphere", prompt)
             self.assertTrue("camera" in prompt.lower() or "lens" in prompt.lower())
 
     def test_scan_filters_to_minimax_embeddings(self):
