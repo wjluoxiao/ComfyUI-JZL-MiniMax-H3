@@ -120,6 +120,8 @@ _JZL_IMPORT_GROUPS = (
     )),
     ("提示词/总线", False, (
         (".nodes_h3_editor", ("JZL_MiniMaxH3PromptEditor",)),
+        (".nodes_minimax_effects", ("JZL_MiniMaxH3EffectInjector", "list_minimax_effects",
+                                    "save_effect_note", "OFFICIAL_EFFECTS")),
         (".nodes_ref_bus", ("JZL_MiniMaxH3RefBusOut", "JZL_MiniMaxH3RefBusIn")),
         (".nodes_ref2va_bus", ("JZL_MiniMaxH3Ref2vaBusOut", "JZL_MiniMaxH3Ref2vaBusIn")),
         (".nodes_h3_media_loader", ("JZL_MiniMaxH3MediaLoader",)),
@@ -137,6 +139,9 @@ _JZL_ROUTE_STUBS = {
     "_resolve_asset_path": lambda path: os.path.abspath(str(path or "")),
     "_safe_story_name": lambda name: re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(name or "")).strip()[:64],
     "_load_last_script": lambda: None,
+    "list_minimax_effects": lambda: [],
+    "save_effect_note": lambda name, note: {"ok": False, "error": "module unavailable"},
+    "OFFICIAL_EFFECTS": {},
 }
 
 
@@ -282,6 +287,7 @@ _JZL_NODE_TABLE = (
     ("JZL_MiniMaxMusicCaptionDuet", "JZL - 🎵 MiniMax Music3 提示词预设（双人）"),
     ("JZL_MiniMaxMusicLyricsEditor", "JZL - 🎵 MiniMax Music3 歌词编辑"),
     ("JZL_MiniMaxH3PromptEditor", "JZL - 📝 MiniMax H3 手写提示词"),
+    ("JZL_MiniMaxH3EffectInjector", "JZL - 🎆 MiniMax H3 特效触发"),
     ("JZL_MiniMaxH3RefBusOut", "JZL - 🔗 MiniMax H3 参考总线（打包）"),
     ("JZL_MiniMaxH3RefBusIn", "JZL - 🔗 MiniMax H3 参考总线（解包）"),
     ("JZL_MiniMaxH3Ref2vaBusOut", "JZL - 🔗 MiniMax H3 ref2va参考总线（打包）"),
@@ -372,6 +378,29 @@ async def minimax_default_dir(request):
         return web.json_response({"dir": default_dir})
     except Exception:
         return web.json_response({"dir": ""})
+
+
+@PromptServer.instance.routes.get("/jzl/minimax_effects")
+async def jzl_minimax_effects_list(request):
+    """列出自动识别到的 MiniMax-H3 特效（官方 + 用户自定义），供「特效触发」面板使用。"""
+    try:
+        effects = list_minimax_effects()
+    except Exception as exc:
+        return web.json_response({"ok": False, "effects": [], "error": f"{type(exc).__name__}: {exc}"})
+    official = [{"name": name, "note": note} for name, note in (OFFICIAL_EFFECTS or {}).items()]
+    return web.json_response({"ok": True, "effects": effects, "official": official})
+
+
+@PromptServer.instance.routes.post("/jzl/minimax_effects/note")
+async def jzl_minimax_effects_note(request):
+    """保存/清除单个特效的自定义中文备注名（存 ComfyUI user 目录，不进工作流）。"""
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return web.json_response(save_effect_note(payload.get("name", ""), payload.get("note", "")))
 
 
 # ── 后端端点（API 设置弹窗读写，Key 不明文进工作流） ─────────────────
